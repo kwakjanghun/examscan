@@ -352,19 +352,49 @@ class MainActivity : Activity() {
     /** 경보·목록 대상: 새 기기이거나, 기준 기기인데 가까워진 경우 */
     private fun isSuspect(d: Dev): Boolean = isNew(d) || isCloser(d)
 
-    private fun saveBaseline() {
+    /** 휴대폰·핫스팟·이어폰·워치·안경처럼 컨닝에 쓰일 수 있는 종류인지 */
+    private fun isRiskType(d: Dev): Boolean = d.info.color != 0xFFB0B5BD.toInt()
+
+    /** 기준 저장 전에 의심 기기를 보여 주고, 감독관이 정상으로 체크한 것만 기준에 넣는다 */
+    private fun reviewBaseline() {
+        val risky = devs.values.filter { isRiskType(it) && !isIgnored(it) }.sortedBy { -it.rssi }.take(40)
+        if (risky.isEmpty()) {
+            saveBaseline(HashSet())
+            render()
+            return
+        }
+        val labels = risky.map { it.info.category + "  " + it.rssi + " dBm\n" + describe(it) }.toTypedArray()
+        // 약한 신호(멀리 있는 기기)는 정상으로 미리 체크, 센 신호는 체크 해제해 두어 계속 감시
+        val checked = BooleanArray(risky.size) { risky[it].rssi < threshold }
+        AlertDialog.Builder(this)
+            .setTitle("기준에 넣기 전 확인")
+            .setMultiChoiceItems(labels, checked) { _, which, on -> checked[which] = on }
+            .setPositiveButton("체크한 것만 정상으로 저장") { _, _ ->
+                val keep = HashSet<String>()
+                for (i in risky.indices) if (!checked[i]) keep.add(risky[i].key)
+                saveBaseline(keep)
+                render()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+        toast("체크한 기기 = 정상(기준에 포함). 체크 안 한 기기는 계속 감시합니다")
+    }
+
+    private fun saveBaseline(watch: Set<String>) {
         baseline.clear()
         baseRssi.clear()
         baseWifi = 0
         baseBle = 0
         for (d in devs.values) {
+            if (watch.contains(d.key)) continue
             baseline.add(d.key)
             baseRssi[d.key] = d.rssi
             if (d.kind == "WIFI") baseWifi++ else baseBle++
         }
         baselineTime = System.currentTimeMillis()
-        addEvent("기준", "기준 저장", "와이파이 $baseWifi · 블루투스 $baseBle")
-        toast("지금 보이는 기기 ${baseline.size}대를 기준으로 저장했습니다")
+        val extra = if (watch.isEmpty()) "" else " · 감시 대상 ${watch.size}대 지정"
+        addEvent("기준", "기준 저장", "와이파이 $baseWifi · 블루투스 $baseBle$extra")
+        toast("기준 ${baseline.size}대 저장" + (if (watch.isEmpty()) "" else ", ${watch.size}대는 계속 감시"))
     }
 
     private fun toggleMonitor() {
@@ -372,7 +402,10 @@ class MainActivity : Activity() {
             monitoring = false
             addEvent("중지", "감시 중지", "")
         } else {
-            if (baselineTime == 0L) saveBaseline()
+            if (baselineTime == 0L) {
+                reviewBaseline()
+                return
+            }
             monitoring = true
             addEvent("시작", "감시 시작", "경보 기준 $threshold dBm")
         }
@@ -674,10 +707,7 @@ class MainActivity : Activity() {
 
         val btns = row()
         val bBase = button("기준 저장", cWhite, cInk)
-        bBase.setOnClickListener {
-            saveBaseline()
-            render()
-        }
+        bBase.setOnClickListener { reviewBaseline() }
         btnMonitor = button("감시 시작", cInk, cWhite)
         btnMonitor.setOnClickListener { toggleMonitor() }
         btns.addView(bBase, LinearLayout.LayoutParams(0, wc, 1f))
@@ -927,14 +957,14 @@ class MainActivity : Activity() {
         listTitle.text = if (baselineTime == 0L) "지금 보이는 기기" else "새로 나타난 기기"
         listHint.text = "$threshold dBm 이상 경보"
         noteBase.text = if (baselineTime == 0L) {
-            "학생 입실 전에 '기준 저장'을 누르면, 그때 있던 기기는 목록에서 빠집니다."
+            "휴대폰·이어폰 같은 기기를 위쪽에 모았습니다. '기준 저장'을 누르면 정상으로 둘 기기를 직접 고를 수 있습니다."
         } else {
             "기준 저장 " + hhmm.format(Date(baselineTime)) + " · 와이파이 $baseWifi · 블루투스 $baseBle 제외"
         }
 
         shown.sortWith(Comparator { a, b ->
-            val sa = if (isSuspect(a) && a.rssi >= threshold) 1 else 0
-            val sb = if (isSuspect(b) && b.rssi >= threshold) 1 else 0
+            val sa = if (baselineTime == 0L) (if (isRiskType(a)) 1 else 0) else (if (isSuspect(a) && a.rssi >= threshold) 1 else 0)
+            val sb = if (baselineTime == 0L) (if (isRiskType(b)) 1 else 0) else (if (isSuspect(b) && b.rssi >= threshold) 1 else 0)
             if (sa != sb) sb - sa else b.rssi - a.rssi
         })
 
