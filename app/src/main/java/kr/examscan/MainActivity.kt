@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val devs = HashMap<String, Dev>()
     private val baseline = HashSet<String>()
+    private val baseRssi = HashMap<String, Int>()
     private var baselineTime = 0L
     private var baseWifi = 0
     private var baseBle = 0
@@ -341,12 +342,24 @@ class MainActivity : Activity() {
         return !baseline.contains(d.key) && !isIgnored(d)
     }
 
+    /** 기준에 있던 기기인데 기준 저장 때보다 신호가 15dB 이상 세진 경우: 가까이 들어왔다는 뜻 */
+    private fun isCloser(d: Dev): Boolean {
+        if (isIgnored(d)) return false
+        val b = baseRssi[d.key] ?: return false
+        return d.rssi - b >= 15
+    }
+
+    /** 경보·목록 대상: 새 기기이거나, 기준 기기인데 가까워진 경우 */
+    private fun isSuspect(d: Dev): Boolean = isNew(d) || isCloser(d)
+
     private fun saveBaseline() {
         baseline.clear()
+        baseRssi.clear()
         baseWifi = 0
         baseBle = 0
         for (d in devs.values) {
             baseline.add(d.key)
+            baseRssi[d.key] = d.rssi
             if (d.kind == "WIFI") baseWifi++ else baseBle++
         }
         baselineTime = System.currentTimeMillis()
@@ -400,9 +413,10 @@ class MainActivity : Activity() {
             if (monitoring) {
                 var fired = false
                 for (d in devs.values) {
-                    if (isNew(d) && d.rssi >= threshold && now - d.alertedAt > 120000L) {
+                    if (isSuspect(d) && d.rssi >= threshold && now - d.alertedAt > 120000L) {
                         d.alertedAt = now
-                        addEvent("경보", d.info.category, describe(d) + " · " + d.rssi + " dBm")
+                        val why = if (isCloser(d)) " · 기준 " + baseRssi[d.key] + "에서 가까워짐" else ""
+                        addEvent("경보", d.info.category, describe(d) + " · " + d.rssi + " dBm" + why)
                         fired = true
                     }
                 }
@@ -845,6 +859,7 @@ class MainActivity : Activity() {
         val info = tv(
             "· 이 앱은 와이파이와 블루투스 신호를 내는 기기만 찾습니다. LTE·5G 통신 자체나 무선을 모두 끈 기기는 볼 수 없습니다.\n" +
                 "· 경보는 확인이 필요한 자리를 알려 줄 뿐, 부정행위 판정이 아닙니다.\n" +
+                "· 기준에 있던 기기라도 기준 저장 때보다 신호가 15dB 이상 세지면(가까이 들어오면) 다시 경보합니다.\n" +
                 "· 와이파이는 시스템 제한으로 느리게 갱신됩니다. 개발자 옵션에서 'Wi-Fi 검색 제한'을 끄면 빨라집니다.\n" +
                 "· 블루투스 기기는 주소가 주기적으로 바뀌어, 같은 기기가 새 기기로 다시 나타날 수 있습니다. 목록에서 길게 눌러 무시할 수 있습니다.\n" +
                 "· 화면이 꺼지면 스캔이 멈추므로, 앱을 켜 둔 동안 화면이 꺼지지 않게 해 두었습니다.",
@@ -900,7 +915,7 @@ class MainActivity : Activity() {
         for (d in devs.values) {
             if (d.kind == "WIFI") nWifi++ else nBle++
             if (isIgnored(d)) continue
-            val fresh = isNew(d)
+            val fresh = isSuspect(d)
             if (fresh && baselineTime != 0L) nNew++
             if (fresh || showBaseline) shown.add(d)
         }
@@ -918,8 +933,8 @@ class MainActivity : Activity() {
         }
 
         shown.sortWith(Comparator { a, b ->
-            val sa = if (isNew(a) && a.rssi >= threshold) 1 else 0
-            val sb = if (isNew(b) && b.rssi >= threshold) 1 else 0
+            val sa = if (isSuspect(a) && a.rssi >= threshold) 1 else 0
+            val sb = if (isSuspect(b) && b.rssi >= threshold) 1 else 0
             if (sa != sb) sb - sa else b.rssi - a.rssi
         })
 
@@ -938,7 +953,7 @@ class MainActivity : Activity() {
     }
 
     private fun devRow(d: Dev, now: Long): View {
-        val strong = isNew(d) && d.rssi >= threshold && baselineTime != 0L
+        val strong = isSuspect(d) && d.rssi >= threshold && baselineTime != 0L
         val r = row()
         r.setPadding(0, dp(12), 0, dp(12))
         r.isClickable = true
@@ -962,7 +977,8 @@ class MainActivity : Activity() {
         l2.ellipsize = android.text.TextUtils.TruncateAt.END
         mid.addView(l2, lp(wc, wc, 0f, 3))
         val mins = (now - d.firstSeen) / 60000L
-        val since = hhmm.format(Date(d.firstSeen)) + " 첫 감지" + (if (mins > 0) ", ${mins}분째" else "")
+        val since = if (isCloser(d)) "기준 " + baseRssi[d.key] + " → 가까워짐"
+        else hhmm.format(Date(d.firstSeen)) + " 첫 감지" + (if (mins > 0) ", ${mins}분째" else "")
         val l3 = tv((if (strong) "경보 · " else "") + since, 12f, if (strong) cRed else cSub, false)
         mid.addView(l3, lp(wc, wc, 0f, 3))
         r.addView(mid, LinearLayout.LayoutParams(0, wc, 1f))
