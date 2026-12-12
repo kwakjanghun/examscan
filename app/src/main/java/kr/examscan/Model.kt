@@ -14,6 +14,12 @@ class Dev(
     var lastSeen: Long
 ) {
     var alertedAt: Long = 0L
+    var alertLevel: Int = 0
+    var follower: Boolean = false
+    val sTimes = ArrayList<Long>()
+    val sVals = ArrayList<Int>()
+
+    fun kindLabel(): String = if (kind == "WIFI") "와이파이" else "블루투스"
 
     /** "같은 유형 모두 무시"에 쓰는 묶음 키 */
     val signature: String

@@ -5,27 +5,19 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.BluetoothManager
-import android.bluetooth.le.BluetoothLeScanner
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanResult
-import android.bluetooth.le.ScanSettings
-import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.location.LocationManager
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.VibrationEffect
-import android.os.Vibrator
 import android.provider.MediaStore
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -42,7 +34,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@SuppressLint("MissingPermission", "SetTextI18n")
+@SuppressLint("SetTextI18n")
 class MainActivity : Activity() {
 
     // ---- 색 ----
@@ -52,39 +44,20 @@ class MainActivity : Activity() {
     private val cLine = 0xFFECEEF1.toInt()
     private val cRed = 0xFFD4380D.toInt()
     private val cGreen = 0xFF148A3C.toInt()
-    private val cGreenBg = 0xFFE6F8EC.toInt()
     private val cWhite = 0xFFFFFFFF.toInt()
     private val cTabOff = 0xFF8A9099.toInt()
 
-    // ---- 상태 ----
     private val handler = Handler(Looper.getMainLooper())
-    private val devs = HashMap<String, Dev>()
-    private val baseline = HashSet<String>()
-    private val baseRssi = HashMap<String, Int>()
-    private var baselineTime = 0L
-    private var baseWifi = 0
-    private var baseBle = 0
-    private val ignoredKeys = HashSet<String>()
-    private val ignoredSigs = HashSet<String>()
-    private val events = ArrayList<Ev>()
-    private var threshold = -70
-    private var vibrateOn = true
-    private var monitoring = false
-    private var showBaseline = false
-    private var page = "main"
     private var running = false
+    private var page = "main"
+    private var examDim = false
 
-    private var trackKey: String? = null
     private val trackTimes = ArrayList<Long>()
     private val trackVals = ArrayList<Int>()
     private var trackMax = -200
     private var trackStart = 0L
     private var trackName = ""
-
-    private var wifi: WifiManager? = null
-    private var scanner: BluetoothLeScanner? = null
-    private var rxOn = false
-    private var bleOn = false
+    private var lastSampleCount = 0
 
     private val hhmm = SimpleDateFormat("HH:mm", Locale.KOREA)
     private val hhmmss = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
@@ -100,14 +73,14 @@ class MainActivity : Activity() {
     private lateinit var tabBar: View
 
     private lateinit var chip: TextView
-    private lateinit var statNew: TextView
-    private lateinit var statBle: TextView
-    private lateinit var statWifi: TextView
-    private lateinit var listTitle: TextView
-    private lateinit var listHint: TextView
+    private lateinit var band: LinearLayout
+    private lateinit var bandTitle: TextView
+    private lateinit var bandSub: TextView
+    private lateinit var btnStart: TextView
+    private lateinit var btnDim: TextView
     private lateinit var devList: LinearLayout
-    private lateinit var btnMonitor: TextView
-    private lateinit var noteBase: TextView
+    private lateinit var listHint: TextView
+    private lateinit var footNote: TextView
 
     private lateinit var trTitle: TextView
     private lateinit var trSub: TextView
@@ -116,7 +89,6 @@ class MainActivity : Activity() {
     private lateinit var trAge: TextView
     private lateinit var trGauge: GaugeView
     private lateinit var trSpark: SparkView
-    private lateinit var trTrend: TextView
 
     private lateinit var logSummary: TextView
     private lateinit var logList: LinearLayout
@@ -128,19 +100,14 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Engine.load(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = cBg
         window.navigationBarColor = cWhite
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-
-        val prefs = getSharedPreferences("examscan", Context.MODE_PRIVATE)
-        threshold = prefs.getInt("threshold", -70)
-        vibrateOn = prefs.getBoolean("vibrate", true)
-
         buildUi()
         showPage("main")
-
         val need = neededPerms().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
     }
@@ -148,16 +115,14 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         running = true
-        if (hasPerms()) startScans()
-        handler.post(tick)
-        if (trackKey != null) handler.post(trackLoop)
+        handler.post(uiLoop)
+        if (Engine.trackKey != null) handler.post(trackLoop)
     }
 
     override fun onPause() {
         super.onPause()
         running = false
         handler.removeCallbacksAndMessages(null)
-        stopScans()
     }
 
     @Deprecated("Deprecated in Java")
@@ -173,20 +138,22 @@ class MainActivity : Activity() {
     }
 
     // =====================================================================
-    // 권한과 스캔
+    // 권한·상태
     // =====================================================================
 
     private fun neededPerms(): List<String> {
         val l = ArrayList<String>()
         l.add(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= 31) l.add(Manifest.permission.BLUETOOTH_SCAN)
+        if (Build.VERSION.SDK_INT >= 33) l.add(Manifest.permission.POST_NOTIFICATIONS)
         return l
     }
 
     private fun hasPerms(): Boolean {
-        for (p in neededPerms()) {
-            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false
-        }
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return false
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED
+        ) return false
         return true
     }
 
@@ -201,262 +168,39 @@ class MainActivity : Activity() {
         return ad.isEnabled
     }
 
-    private val wifiRx = object : BroadcastReceiver() {
-        override fun onReceive(c: Context?, i: Intent?) {
-            readWifi()
-        }
+    private fun problem(): String? {
+        if (!hasPerms()) return "권한을 허용해 주세요"
+        if (!locationOn()) return "위치(GPS)를 켜 주세요"
+        if (!bluetoothOn()) return "블루투스를 켜 주세요"
+        return null
     }
 
-    private val bleCb = object : ScanCallback() {
-        override fun onScanResult(callbackType: Int, result: ScanResult) {
-            onBle(result)
-        }
-
-        override fun onBatchScanResults(results: MutableList<ScanResult>) {
-            for (r in results) onBle(r)
-        }
-
-        override fun onScanFailed(errorCode: Int) {
-            bleOn = false
-        }
-    }
-
-    private fun startScans() {
-        try {
-            if (wifi == null) {
-                wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            }
-            if (!rxOn) {
-                val f = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
-                if (Build.VERSION.SDK_INT >= 33) {
-                    registerReceiver(wifiRx, f, Context.RECEIVER_NOT_EXPORTED)
-                } else {
-                    registerReceiver(wifiRx, f)
-                }
-                rxOn = true
-            }
-            handler.post(wifiLoop)
-        } catch (e: Exception) {
-            // 와이파이 스캔을 쓸 수 없는 경우에도 블루투스는 계속한다
-        }
-        startBle()
-    }
-
-    private fun startBle() {
-        if (bleOn) return
-        try {
-            val bm = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-            val ad = bm.adapter ?: return
-            if (!ad.isEnabled) return
-            val sc = ad.bluetoothLeScanner ?: return
-            val st = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-            sc.startScan(null, st, bleCb)
-            scanner = sc
-            bleOn = true
-        } catch (e: Exception) {
-            bleOn = false
-        }
-    }
-
-    private fun stopScans() {
-        try {
-            if (rxOn) {
-                unregisterReceiver(wifiRx)
-                rxOn = false
-            }
-        } catch (e: Exception) {
-        }
-        try {
-            if (bleOn) scanner?.stopScan(bleCb)
-        } catch (e: Exception) {
-        }
-        bleOn = false
-    }
-
-    /** 와이파이 스캔 요청. 시스템 제한(2분에 4회)에 걸리면 요청만 무시된다. */
-    private val wifiLoop = object : Runnable {
-        override fun run() {
-            if (!running) return
-            try {
-                @Suppress("DEPRECATION")
-                wifi?.startScan()
-            } catch (e: Exception) {
-            }
-            readWifi()
-            handler.postDelayed(this, 15000L)
-        }
-    }
-
-    private fun readWifi() {
-        try {
-            val list = wifi?.scanResults ?: return
-            val now = System.currentTimeMillis()
-            for (r in list) {
-                val bssid = r.BSSID ?: continue
-                @Suppress("DEPRECATION")
-                val ssid = r.SSID ?: ""
-                // 30초 넘게 지난 결과는 지금 있는 기기로 보지 않는다
-                val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() / 1000L - r.timestamp) / 1000L
-                if (ageMs > 30000L) continue
-                val info = Classifier.wifi(ssid, bssid, r.frequency)
-                upsert("WIFI:$bssid", "WIFI", ssid, info, r.level, now, false)
-            }
-        } catch (e: Exception) {
-        }
-    }
-
-    private fun onBle(result: ScanResult) {
-        val addr = result.device?.address ?: return
-        val rec = result.scanRecord
-        val name = rec?.deviceName ?: ""
-        val info = Classifier.ble(name, rec?.manufacturerSpecificData, rec?.serviceUuids)
-        upsert("BLE:$addr", "BLE", name, info, result.rssi, System.currentTimeMillis(), true)
-    }
-
-    private fun upsert(key: String, kind: String, name: String, info: Info, rssi: Int, now: Long, smooth: Boolean) {
-        val d = devs[key]
-        if (d == null) {
-            devs[key] = Dev(key, kind, name, info, rssi, now, now)
+    private fun toggleStart() {
+        if (Engine.monitoring) {
+            startService(Intent(this, ScanService::class.java).setAction("STOP"))
+            Engine.monitoring = false
         } else {
-            d.rssi = if (smooth) (d.rssi * 2 + rssi) / 3 else rssi
-            d.lastSeen = now
-            if (name.isNotEmpty()) d.name = name
-            d.info = info
-        }
-        if (key == trackKey) {
-            trackTimes.add(now)
-            trackVals.add(rssi)
-            if (rssi > trackMax) trackMax = rssi
-        }
-    }
-
-    // =====================================================================
-    // 판단
-    // =====================================================================
-
-    private fun isIgnored(d: Dev): Boolean {
-        return ignoredKeys.contains(d.key) || ignoredSigs.contains(d.signature)
-    }
-
-    private fun isNew(d: Dev): Boolean {
-        return !baseline.contains(d.key) && !isIgnored(d)
-    }
-
-    /** 기준에 있던 기기인데 기준 저장 때보다 신호가 15dB 이상 세진 경우: 가까이 들어왔다는 뜻 */
-    private fun isCloser(d: Dev): Boolean {
-        if (isIgnored(d)) return false
-        val b = baseRssi[d.key] ?: return false
-        return d.rssi - b >= 15
-    }
-
-    /** 경보·목록 대상: 새 기기이거나, 기준 기기인데 가까워진 경우 */
-    private fun isSuspect(d: Dev): Boolean = isNew(d) || isCloser(d)
-
-    /** 휴대폰·핫스팟·이어폰·워치·안경처럼 컨닝에 쓰일 수 있는 종류인지 */
-    private fun isRiskType(d: Dev): Boolean = d.info.color != 0xFFB0B5BD.toInt()
-
-    /** 기준 저장 전에 의심 기기를 보여 주고, 감독관이 정상으로 체크한 것만 기준에 넣는다 */
-    private fun reviewBaseline() {
-        val risky = devs.values.filter { isRiskType(it) && !isIgnored(it) }.sortedBy { -it.rssi }.take(40)
-        if (risky.isEmpty()) {
-            saveBaseline(HashSet())
-            render()
-            return
-        }
-        val labels = risky.map { it.info.category + "  " + it.rssi + " dBm\n" + describe(it) }.toTypedArray()
-        // 약한 신호(멀리 있는 기기)는 정상으로 미리 체크, 센 신호는 체크 해제해 두어 계속 감시
-        val checked = BooleanArray(risky.size) { risky[it].rssi < threshold }
-        AlertDialog.Builder(this)
-            .setTitle("기준에 넣기 전 확인")
-            .setMultiChoiceItems(labels, checked) { _, which, on -> checked[which] = on }
-            .setPositiveButton("체크한 것만 정상으로 저장") { _, _ ->
-                val keep = HashSet<String>()
-                for (i in risky.indices) if (!checked[i]) keep.add(risky[i].key)
-                saveBaseline(keep)
-                render()
-            }
-            .setNegativeButton("취소", null)
-            .show()
-        toast("체크한 기기 = 정상(기준에 포함). 체크 안 한 기기는 계속 감시합니다")
-    }
-
-    private fun saveBaseline(watch: Set<String>) {
-        baseline.clear()
-        baseRssi.clear()
-        baseWifi = 0
-        baseBle = 0
-        for (d in devs.values) {
-            if (watch.contains(d.key)) continue
-            baseline.add(d.key)
-            baseRssi[d.key] = d.rssi
-            if (d.kind == "WIFI") baseWifi++ else baseBle++
-        }
-        baselineTime = System.currentTimeMillis()
-        val extra = if (watch.isEmpty()) "" else " · 감시 대상 ${watch.size}대 지정"
-        addEvent("기준", "기준 저장", "와이파이 $baseWifi · 블루투스 $baseBle$extra")
-        toast("기준 ${baseline.size}대 저장" + (if (watch.isEmpty()) "" else ", ${watch.size}대는 계속 감시"))
-    }
-
-    private fun toggleMonitor() {
-        if (monitoring) {
-            monitoring = false
-            addEvent("중지", "감시 중지", "")
-        } else {
-            if (baselineTime == 0L) {
-                reviewBaseline()
+            val p = problem()
+            if (p != null) {
+                toast(p)
+                val need = neededPerms().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
                 return
             }
-            monitoring = true
-            addEvent("시작", "감시 시작", "경보 기준 $threshold dBm")
+            try {
+                startForegroundService(Intent(this, ScanService::class.java))
+            } catch (e: Exception) {
+                toast("시작하지 못했습니다")
+            }
         }
-        render()
+        handler.postDelayed({ render() }, 300L)
     }
 
-    private fun addEvent(type: String, title: String, sub: String) {
-        events.add(Ev(System.currentTimeMillis(), type, title, sub))
-        if (events.size > 2000) events.removeAt(0)
-    }
-
-    private fun describe(d: Dev): String {
-        val k = if (d.kind == "WIFI") "와이파이" else "블루투스"
-        val extra = if (d.kind == "WIFI") d.info.detail
-        else if (d.name.isNotEmpty() && d.info.detail.isNotEmpty()) d.name + " · " + d.info.detail
-        else if (d.name.isNotEmpty()) d.name
-        else d.info.detail
-        // 이름 없는 블루투스 기기는 주소 끝자리로 구분한다
-        val tag = if (d.kind == "BLE" && d.name.isEmpty()) d.key.takeLast(5) else ""
-        val ex = if (tag.isEmpty()) extra else if (extra.isEmpty()) tag else "$extra · $tag"
-        return if (ex.isEmpty()) k else "$k · $ex"
-    }
-
-    /** 1초마다: 사라진 기기 정리, 경보 판단, 화면 갱신 */
-    private val tick = object : Runnable {
+    private val uiLoop = object : Runnable {
         override fun run() {
             if (!running) return
-            val now = System.currentTimeMillis()
-            if (hasPerms() && !bleOn) startBle()
-
-            val it = devs.values.iterator()
-            while (it.hasNext()) {
-                val d = it.next()
-                val limit = if (d.kind == "WIFI") 90000L else 30000L
-                if (now - d.lastSeen > limit && d.key != trackKey) it.remove()
-            }
-
-            if (monitoring) {
-                var fired = false
-                for (d in devs.values) {
-                    if (isSuspect(d) && d.rssi >= threshold && now - d.alertedAt > 120000L) {
-                        d.alertedAt = now
-                        val why = if (isCloser(d)) " · 기준 " + baseRssi[d.key] + "에서 가까워짐" else ""
-                        addEvent("경보", d.info.category, describe(d) + " · " + d.rssi + " dBm" + why)
-                        fired = true
-                    }
-                }
-                if (fired) buzzAlert()
-            }
             render()
-            handler.postDelayed(this, 1000L)
+            handler.postDelayed(this, 700L)
         }
     }
 
@@ -465,10 +209,11 @@ class MainActivity : Activity() {
     // =====================================================================
 
     private fun startTrack(key: String) {
-        val d = devs[key] ?: return
-        trackKey = key
+        val d = Engine.devs[key] ?: return
+        Engine.trackKey = key
         trackTimes.clear()
         trackVals.clear()
+        lastSampleCount = d.sTimes.size
         trackMax = d.rssi
         trackStart = System.currentTimeMillis()
         trackName = d.info.category
@@ -478,52 +223,46 @@ class MainActivity : Activity() {
     }
 
     private fun stopTrack() {
-        if (trackKey != null) {
+        if (Engine.trackKey != null) {
             val sec = (System.currentTimeMillis() - trackStart) / 1000L
-            addEvent("추적", trackName, "최대 $trackMax dBm · ${sec}초간")
+            Engine.addEvent("추적", trackName, "최대 $trackMax dBm · ${sec}초간")
         }
-        trackKey = null
+        Engine.trackKey = null
         handler.removeCallbacks(trackLoop)
         showPage("main")
     }
 
-    /** 가까울수록 짧은 간격으로 진동한다 */
+    /** 가까울수록 짧은 간격으로 톡톡 진동 */
     private val trackLoop = object : Runnable {
         override fun run() {
-            val key = trackKey ?: return
+            val key = Engine.trackKey ?: return
             if (!running) return
-            val d = devs[key]
+            val d = Engine.devs[key]
             val now = System.currentTimeMillis()
             var delay = 1000L
-            if (d != null && now - d.lastSeen < 4000L) {
-                buzz(35L)
-                delay = ((-d.rssi - 35) * 25L).coerceIn(120L, 1500L)
+            if (d != null) {
+                // 엔진에 새로 들어온 표본만 옮겨 담는다
+                val n = d.sTimes.size
+                var from = lastSampleCount
+                if (from > n) from = 0
+                for (i in from until n) {
+                    trackTimes.add(d.sTimes[i])
+                    trackVals.add(d.sVals[i])
+                    if (d.sVals[i] > trackMax) trackMax = d.sVals[i]
+                }
+                lastSampleCount = n
+                if (now - d.lastSeen < 4000L) {
+                    Engine.buzz(this@MainActivity, longArrayOf(0L, 35L))
+                    delay = ((-d.rssi - 35) * 25L).coerceIn(120L, 1500L)
+                }
             }
             renderTrack()
             handler.postDelayed(this, delay)
         }
     }
 
-    private fun buzz(ms: Long) {
-        if (!vibrateOn) return
-        try {
-            val v = getSystemService(Vibrator::class.java) ?: return
-            v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
-        } catch (e: Exception) {
-        }
-    }
-
-    private fun buzzAlert() {
-        if (!vibrateOn) return
-        try {
-            val v = getSystemService(Vibrator::class.java) ?: return
-            v.vibrate(VibrationEffect.createWaveform(longArrayOf(0L, 200L, 120L, 200L, 120L, 200L), -1))
-        } catch (e: Exception) {
-        }
-    }
-
     // =====================================================================
-    // 화면 그리기 도우미
+    // 화면 도우미
     // =====================================================================
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -575,12 +314,12 @@ class MainActivity : Activity() {
     }
 
     private fun button(text: String, bg: Int, fg: Int): TextView {
-        val b = tv(text, 14f, fg, true)
+        val b = tv(text, 15f, fg, true)
         b.gravity = Gravity.CENTER
         b.background = round(bg, 16)
         b.isClickable = true
         b.isFocusable = true
-        b.minHeight = dp(50)
+        b.minHeight = dp(52)
         return b
     }
 
@@ -603,6 +342,24 @@ class MainActivity : Activity() {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
     }
 
+    private fun describe(d: Dev): String {
+        val extra = if (d.kind == "WIFI") d.info.detail
+        else if (d.name.isNotEmpty() && d.info.detail.isNotEmpty()) d.name + " · " + d.info.detail
+        else if (d.name.isNotEmpty()) d.name
+        else d.info.detail
+        val tag = if (d.kind == "BLE" && d.name.isEmpty()) d.key.takeLast(5) else ""
+        val ex = if (tag.isEmpty()) extra else if (extra.isEmpty()) tag else "$extra · $tag"
+        return if (ex.isEmpty()) d.kindLabel() else d.kindLabel() + " · " + ex
+    }
+
+    private fun setDim(on: Boolean) {
+        examDim = on
+        val a = window.attributes
+        a.screenBrightness = if (on) 0.02f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = a
+        btnDim.text = if (on) "화면 밝게" else "시험 모드(화면 어둡게)"
+    }
+
     // =====================================================================
     // 화면 구성
     // =====================================================================
@@ -610,7 +367,6 @@ class MainActivity : Activity() {
     private fun buildUi() {
         val root = col()
         root.setBackgroundColor(cBg)
-
         val content = FrameLayout(this)
         pageMain = buildMain()
         pageTrack = buildTrack()
@@ -632,7 +388,6 @@ class MainActivity : Activity() {
         tabs.addView(tabSet, LinearLayout.LayoutParams(0, dp(60), 1f))
         tabBar = tabs
         root.addView(tabs, LinearLayout.LayoutParams(mp, wc))
-
         setContentView(root)
     }
 
@@ -657,85 +412,61 @@ class MainActivity : Activity() {
         render()
     }
 
-    private fun stat(label: String): Pair<LinearLayout, TextView> {
-        val c = col()
-        val n = tv("0", 28f, cInk, true)
-        c.addView(n)
-        c.addView(tv(label, 13f, cSub, false), lp(wc, wc, 0f, 2))
-        return Pair(c, n)
-    }
-
     private fun buildMain(): View {
         val p = col()
 
         val head = row()
         head.setPadding(dp(8), 0, dp(8), 0)
         head.addView(tv("감시", 34f, cInk, true), LinearLayout.LayoutParams(0, wc, 1f))
-        chip = tv("대기", 13f, cSub, true)
+        chip = tv("정지", 13f, cSub, true)
         chip.setPadding(dp(13), dp(7), dp(13), dp(7))
         chip.background = round(cWhite, 99)
         head.addView(chip)
         p.addView(head)
 
-        val stats = card()
-        stats.orientation = LinearLayout.HORIZONTAL
-        val s1 = stat("새 기기")
-        val s2 = stat("블루투스")
-        val s3 = stat("와이파이")
-        statNew = s1.second
-        statBle = s2.second
-        statWifi = s3.second
-        statNew.setTextColor(cRed)
-        stats.addView(s1.first, LinearLayout.LayoutParams(0, wc, 1f))
-        stats.addView(s2.first, LinearLayout.LayoutParams(0, wc, 1f))
-        stats.addView(s3.first, LinearLayout.LayoutParams(0, wc, 1f))
-        p.addView(stats, lp(mp, wc, 0f, 14))
+        // 상태 띠: 슬쩍 봐도 알 수 있게
+        band = col()
+        band.setPadding(dp(22), dp(22), dp(22), dp(22))
+        band.background = round(cWhite, 24)
+        bandTitle = tv("", 28f, cInk, true)
+        band.addView(bandTitle)
+        bandSub = tv("", 14f, cSub, false)
+        bandSub.setLineSpacing(dp(3).toFloat(), 1f)
+        band.addView(bandSub, lp(mp, wc, 0f, 8))
+        p.addView(band, lp(mp, wc, 0f, 14))
+
+        btnStart = button("시작", cInk, cWhite)
+        btnStart.minHeight = dp(60)
+        btnStart.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+        btnStart.setOnClickListener { toggleStart() }
+        p.addView(btnStart, lp(mp, wc, 0f, 12))
 
         val list = card()
         list.setPadding(dp(20), dp(16), dp(20), dp(6))
         val lh = row()
-        listTitle = tv("새로 나타난 기기", 18f, cInk, true)
-        lh.addView(listTitle, LinearLayout.LayoutParams(0, wc, 1f))
+        lh.addView(tv("근처 의심 기기", 18f, cInk, true), LinearLayout.LayoutParams(0, wc, 1f))
         listHint = tv("", 12f, cSub, false)
         lh.addView(listHint)
         list.addView(lh)
-        val dv = divider()
-        list.addView(dv, lp(mp, dp(1), 0f, 10))
+        list.addView(divider(), lp(mp, dp(1), 0f, 10))
         devList = col()
         list.addView(devList)
         p.addView(list, lp(mp, wc, 0f, 12))
 
-        val btns = row()
-        val bBase = button("기준 저장", cWhite, cInk)
-        bBase.setOnClickListener { reviewBaseline() }
-        btnMonitor = button("감시 시작", cInk, cWhite)
-        btnMonitor.setOnClickListener { toggleMonitor() }
-        btns.addView(bBase, LinearLayout.LayoutParams(0, wc, 1f))
-        val bp = LinearLayout.LayoutParams(0, wc, 1f)
-        bp.leftMargin = dp(10)
-        btns.addView(btnMonitor, bp)
-        p.addView(btns, lp(mp, wc, 0f, 12))
+        footNote = tv("", 12f, cSub, false)
+        footNote.setPadding(dp(8), 0, dp(8), 0)
+        footNote.setLineSpacing(dp(3).toFloat(), 1f)
+        p.addView(footNote, lp(mp, wc, 0f, 10))
 
-        noteBase = tv("", 12f, cSub, false)
-        noteBase.setPadding(dp(8), 0, dp(8), 0)
-        p.addView(noteBase, lp(mp, wc, 0f, 10))
-
-        val cb = CheckBox(this)
-        cb.text = "기준에 있던 기기도 함께 보기"
-        cb.setTextColor(cSub)
-        cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        cb.setOnCheckedChangeListener { _, on ->
-            showBaseline = on
-            render()
-        }
-        p.addView(cb, lp(wc, wc, 0f, 4))
+        btnDim = button("시험 모드(화면 어둡게)", cWhite, cInk)
+        btnDim.setOnClickListener { setDim(!examDim) }
+        p.addView(btnDim, lp(mp, wc, 0f, 12))
 
         return pageWrap(p)
     }
 
     private fun buildTrack(): View {
         val p = col()
-
         val back = tv("‹ 감시", 14f, cSub, true)
         back.gravity = Gravity.CENTER_VERTICAL
         back.minHeight = dp(44)
@@ -777,8 +508,7 @@ class MainActivity : Activity() {
         val c2 = card()
         val ch = row()
         ch.addView(tv("최근 30초", 18f, cInk, true), LinearLayout.LayoutParams(0, wc, 1f))
-        trTrend = tv("점선은 경보 기준", 12f, cSub, false)
-        ch.addView(trTrend)
+        ch.addView(tv("점선은 근처 기준", 12f, cSub, false))
         c2.addView(ch)
         trSpark = SparkView(this)
         c2.addView(trSpark, lp(mp, dp(96), 0f, 8))
@@ -792,8 +522,11 @@ class MainActivity : Activity() {
         val btns = row()
         val bIgnore = button("이 기기 무시", cWhite, cInk)
         bIgnore.setOnClickListener {
-            val k = trackKey
-            if (k != null) ignoredKeys.add(k)
+            val k = Engine.trackKey
+            if (k != null) {
+                Engine.ignored.add(k)
+                Engine.save(this)
+            }
             stopTrack()
         }
         val bEnd = button("추적 종료", cInk, cWhite)
@@ -803,7 +536,6 @@ class MainActivity : Activity() {
         bp.leftMargin = dp(10)
         btns.addView(bEnd, bp)
         p.addView(btns, lp(mp, wc, 0f, 16))
-
         return pageWrap(p)
     }
 
@@ -845,19 +577,19 @@ class MainActivity : Activity() {
         val c1 = card()
         setLabel = tv("", 16f, cInk, true)
         c1.addView(setLabel)
-        c1.addView(tv("이 값보다 신호가 센 새 기기가 나타나면 경보합니다. 0에 가까울수록 가까운 기기만 잡습니다.", 12f, cSub, false), lp(mp, wc, 0f, 6))
+        c1.addView(tv("의심 기기의 신호가 이 값보다 세면(가까우면) 진동합니다. 0에 가까울수록 더 가까이 가야 울립니다. 아주 가까움은 -50 dBm 이상입니다.", 12f, cSub, false), lp(mp, wc, 0f, 6))
         val sb = SeekBar(this)
-        sb.max = 50
-        sb.progress = (threshold + 90).coerceIn(0, 50)
+        sb.max = 30
+        sb.progress = (Engine.nearTh + 80).coerceIn(0, 30)
         sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
-                threshold = -90 + v
-                setLabel.text = "경보 기준  $threshold dBm"
+                Engine.nearTh = -80 + v
+                setLabel.text = "근처 기준  " + Engine.nearTh + " dBm"
             }
 
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {
-                getSharedPreferences("examscan", Context.MODE_PRIVATE).edit().putInt("threshold", threshold).apply()
+                Engine.save(this@MainActivity)
             }
         })
         c1.addView(sb, lp(mp, dp(44), 0f, 8))
@@ -868,38 +600,42 @@ class MainActivity : Activity() {
         cb.text = "경보와 추적에 진동 사용"
         cb.setTextColor(cInk)
         cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        cb.isChecked = vibrateOn
+        cb.isChecked = Engine.vibrateOn
         cb.setOnCheckedChangeListener { _, on ->
-            vibrateOn = on
-            getSharedPreferences("examscan", Context.MODE_PRIVATE).edit().putBoolean("vibrate", on).apply()
+            Engine.vibrateOn = on
+            Engine.save(this)
         }
         c2.addView(cb)
         p.addView(c2, lp(mp, wc, 0f, 12))
 
         val bClear = button("무시한 기기 목록 지우기", cWhite, cInk)
         bClear.setOnClickListener {
-            ignoredKeys.clear()
-            ignoredSigs.clear()
+            Engine.ignored.clear()
+            Engine.save(this)
             toast("무시 목록을 지웠습니다")
         }
         p.addView(bClear, lp(mp, wc, 0f, 12))
 
         val c3 = card()
-        c3.addView(tv("알아 둘 점", 16f, cInk, true))
+        c3.addView(tv("사용법", 16f, cInk, true))
         val info = tv(
-            "· 이 앱은 와이파이와 블루투스 신호를 내는 기기만 찾습니다. LTE·5G 통신 자체나 무선을 모두 끈 기기는 볼 수 없습니다.\n" +
-                "· 경보는 확인이 필요한 자리를 알려 줄 뿐, 부정행위 판정이 아닙니다.\n" +
-                "· 기준에 있던 기기라도 기준 저장 때보다 신호가 15dB 이상 세지면(가까이 들어오면) 다시 경보합니다.\n" +
-                "· 와이파이는 시스템 제한으로 느리게 갱신됩니다. 개발자 옵션에서 'Wi-Fi 검색 제한'을 끄면 빨라집니다.\n" +
-                "· 블루투스 기기는 주소가 주기적으로 바뀌어, 같은 기기가 새 기기로 다시 나타날 수 있습니다. 목록에서 길게 눌러 무시할 수 있습니다.\n" +
-                "· 화면이 꺼지면 스캔이 멈추므로, 앱을 켜 둔 동안 화면이 꺼지지 않게 해 두었습니다.",
+            "1. 시작을 누르고 폰을 주머니에 넣은 채 통로를 천천히 돕니다.\n" +
+                "2. 처음 1분은 학습 시간입니다. 이 동안 감독관이 들고 있는 워치·이어폰 같은 기기를 스스로 찾아 제외합니다.\n" +
+                "3. 진동이 짧게 두 번 오면 근처, 길게 세 번 오면 아주 가까이에 의심 기기가 있다는 뜻입니다.\n" +
+                "4. 화면에서 기기를 누르면 추적 모드로 위치를 좁힐 수 있습니다.\n\n" +
+                "알아 둘 점\n" +
+                "· 소리는 나지 않습니다. 진동과 화면만 씁니다.\n" +
+                "· 와이파이·블루투스 신호를 내는 기기만 찾습니다. LTE·5G 통신 자체나 무선을 모두 끈 기기는 볼 수 없습니다.\n" +
+                "· 한 자리에 오래 서 있으면 근처 학생 기기를 감독관 기기로 오인할 수 있습니다. 순회하며 쓰세요.\n" +
+                "· 경보는 확인할 자리를 알려 줄 뿐, 부정행위 판정이 아닙니다.\n" +
+                "· 화면이 꺼져 있을 때는 주요 제조사(애플·삼성·구글 등) 기기 위주로 스캔하고, 와이파이 갱신도 느려집니다.",
             13f, cSub, false
         )
         info.setLineSpacing(dp(4).toFloat(), 1f)
         c3.addView(info, lp(mp, wc, 0f, 8))
         p.addView(c3, lp(mp, wc, 0f, 12))
 
-        setLabel.text = "경보 기준  $threshold dBm"
+        setLabel.text = "근처 기준  " + Engine.nearTh + " dBm"
         return pageWrap(p)
     }
 
@@ -915,75 +651,98 @@ class MainActivity : Activity() {
 
     private fun renderMain() {
         val now = System.currentTimeMillis()
+        val p = problem()
+        val learning = Engine.learning(now)
 
-        // 상태 표시
-        var label = "대기"
-        var fg = cSub
-        var bg = cWhite
-        if (!hasPerms()) {
-            label = "권한 필요"
-            fg = cRed
-        } else if (!locationOn()) {
-            label = "위치 켜기 필요"
-            fg = cRed
-        } else if (!bluetoothOn()) {
-            label = "블루투스 꺼짐"
-            fg = cRed
-        } else if (monitoring) {
-            label = "● 감시 중"
-            fg = cGreen
-            bg = cGreenBg
+        // 상단 칩
+        if (p != null && !Engine.monitoring) {
+            chip.text = "확인 필요"
+            chip.setTextColor(cRed)
+        } else if (!Engine.monitoring) {
+            chip.text = "정지"
+            chip.setTextColor(cSub)
+        } else if (learning) {
+            chip.text = "학습 중"
+            chip.setTextColor(0xFF8A5A00.toInt())
+        } else {
+            chip.text = "● 감시 중"
+            chip.setTextColor(cGreen)
         }
-        chip.text = label
-        chip.setTextColor(fg)
-        chip.background = round(bg, 99)
 
-        var nNew = 0
+        // 의심 기기 모으기
+        val sus = ArrayList<Dev>()
+        var mine = 0
         var nBle = 0
         var nWifi = 0
-        val shown = ArrayList<Dev>()
-        for (d in devs.values) {
+        for (d in Engine.devs.values) {
             if (d.kind == "WIFI") nWifi++ else nBle++
-            if (isIgnored(d)) continue
-            val fresh = isSuspect(d)
-            if (fresh && baselineTime != 0L) nNew++
-            if (fresh || showBaseline) shown.add(d)
+            if (d.follower) mine++
+            if (Engine.isSuspect(d, now) && d.rssi >= Engine.nearTh - 15) sus.add(d)
         }
-        statNew.text = nNew.toString()
-        statBle.text = nBle.toString()
-        statWifi.text = nWifi.toString()
+        sus.sortWith(Comparator { a, b -> b.rssi - a.rssi })
 
-        btnMonitor.text = if (monitoring) "감시 중지" else "감시 시작"
-        listTitle.text = if (baselineTime == 0L) "지금 보이는 기기" else "새로 나타난 기기"
-        listHint.text = "$threshold dBm 이상 경보"
-        noteBase.text = if (baselineTime == 0L) {
-            "휴대폰·이어폰 같은 기기를 위쪽에 모았습니다. '기준 저장'을 누르면 정상으로 둘 기기를 직접 고를 수 있습니다."
+        // 상태 띠
+        val lv = Engine.bandLevel(now)
+        if (!Engine.monitoring) {
+            band.background = round(cWhite, 24)
+            bandTitle.setTextColor(cInk)
+            bandTitle.text = "정지됨"
+            bandSub.text = p ?: "시작을 누르고 폰을 주머니에 넣은 채 통로를 돌면 됩니다."
+        } else if (learning) {
+            val left = (Engine.WARMUP_MS - (now - Engine.startTime)) / 1000L
+            band.background = round(0xFFFFF4D6.toInt(), 24)
+            bandTitle.setTextColor(0xFF8A5A00.toInt())
+            bandTitle.text = "학습 중 ${left}초"
+            bandSub.text = "감독관이 지닌 기기를 찾고 있습니다. 평소처럼 걸어 다니세요."
+        } else if (lv == 2) {
+            band.background = round(0xFFFFE3DC.toInt(), 24)
+            bandTitle.setTextColor(cRed)
+            bandTitle.text = "아주 가까움"
+            bandSub.text = "바로 근처에 의심 기기가 있습니다. 아래 목록에서 눌러 추적하세요."
+        } else if (lv == 1) {
+            band.background = round(0xFFFFF4D6.toInt(), 24)
+            bandTitle.setTextColor(0xFF8A5A00.toInt())
+            bandTitle.text = "근처에 의심 기기"
+            bandSub.text = "주변 자리를 살펴보세요."
         } else {
-            "기준 저장 " + hhmm.format(Date(baselineTime)) + " · 와이파이 $baseWifi · 블루투스 $baseBle 제외"
+            band.background = round(0xFFE6F8EC.toInt(), 24)
+            bandTitle.setTextColor(cGreen)
+            bandTitle.text = "조용함"
+            bandSub.text = "가까운 의심 기기가 없습니다."
         }
 
-        shown.sortWith(Comparator { a, b ->
-            val sa = if (baselineTime == 0L) (if (isRiskType(a)) 1 else 0) else (if (isSuspect(a) && a.rssi >= threshold) 1 else 0)
-            val sb = if (baselineTime == 0L) (if (isRiskType(b)) 1 else 0) else (if (isSuspect(b) && b.rssi >= threshold) 1 else 0)
-            if (sa != sb) sb - sa else b.rssi - a.rssi
-        })
+        btnStart.text = if (Engine.monitoring) "중지" else "시작"
+        btnStart.background = round(if (Engine.monitoring) cWhite else cInk, 16)
+        btnStart.setTextColor(if (Engine.monitoring) cInk else cWhite)
+
+        listHint.text = Engine.nearTh.toString() + " dBm 이상 진동"
+        footNote.text = "주변 블루투스 $nBle · 와이파이 $nWifi · 내 기기로 제외 $mine" +
+            (if (Engine.ignored.isNotEmpty()) " · 무시 " + Engine.ignored.size else "")
 
         devList.removeAllViews()
-        if (shown.isEmpty()) {
-            val e = tv("새로 나타난 기기가 없습니다", 14f, cSub, false)
-            e.setPadding(0, dp(18), 0, dp(18))
-            devList.addView(e)
+        if (!Engine.monitoring) {
+            devList.addView(emptyRow("시작하면 여기에 표시됩니다"))
             return
         }
-        val max = if (shown.size > 40) 40 else shown.size
+        if (sus.isEmpty()) {
+            devList.addView(emptyRow("근처 의심 기기가 없습니다"))
+            return
+        }
+        val max = if (sus.size > 30) 30 else sus.size
         for (i in 0 until max) {
-            devList.addView(devRow(shown[i], now))
+            devList.addView(devRow(sus[i], now))
             if (i < max - 1) devList.addView(divider())
         }
     }
 
+    private fun emptyRow(s: String): View {
+        val e = tv(s, 14f, cSub, false)
+        e.setPadding(0, dp(18), 0, dp(18))
+        return e
+    }
+
     private fun devRow(d: Dev, now: Long): View {
-        val strong = isSuspect(d) && d.rssi >= threshold && baselineTime != 0L
+        val lv = Engine.level(d)
         val r = row()
         r.setPadding(0, dp(12), 0, dp(12))
         r.isClickable = true
@@ -1000,22 +759,20 @@ class MainActivity : Activity() {
         mid.setPadding(dp(12), 0, dp(8), 0)
         val cat = tv(d.info.category, 16f, cInk, true)
         cat.maxLines = 1
-        cat.ellipsize = android.text.TextUtils.TruncateAt.END
+        cat.ellipsize = TextUtils.TruncateAt.END
         mid.addView(cat)
         val l2 = tv(describe(d), 13f, cSub, false)
         l2.maxLines = 1
-        l2.ellipsize = android.text.TextUtils.TruncateAt.END
+        l2.ellipsize = TextUtils.TruncateAt.END
         mid.addView(l2, lp(wc, wc, 0f, 3))
-        val mins = (now - d.firstSeen) / 60000L
-        val since = if (isCloser(d)) "기준 " + baseRssi[d.key] + " → 가까워짐"
-        else hhmm.format(Date(d.firstSeen)) + " 첫 감지" + (if (mins > 0) ", ${mins}분째" else "")
-        val l3 = tv((if (strong) "경보 · " else "") + since, 12f, if (strong) cRed else cSub, false)
+        val word = if (lv == 2) "아주 가까움 · " else if (lv == 1) "근처 · " else ""
+        val l3 = tv(word + hhmm.format(Date(d.firstSeen)) + " 첫 감지", 12f, if (lv > 0) cRed else cSub, false)
         mid.addView(l3, lp(wc, wc, 0f, 3))
         r.addView(mid, LinearLayout.LayoutParams(0, wc, 1f))
 
         val right = col()
         right.gravity = Gravity.END
-        val num = tv(d.rssi.toString(), 22f, if (strong) cRed else cInk, true)
+        val num = tv(d.rssi.toString(), 22f, if (lv > 0) cRed else cInk, true)
         num.maxLines = 1
         num.gravity = Gravity.END
         right.addView(num, LinearLayout.LayoutParams(mp, wc))
@@ -1035,32 +792,30 @@ class MainActivity : Activity() {
     }
 
     private fun rowMenu(key: String) {
-        val d = devs[key] ?: return
-        val items = arrayOf("추적", "이 기기 무시", "같은 종류 모두 무시")
+        val d = Engine.devs[key] ?: return
+        val items = arrayOf("추적", "이 기기 무시", "같은 종류·이름 모두 무시")
         AlertDialog.Builder(this)
             .setTitle(d.info.category)
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> startTrack(key)
-                    1 -> ignoredKeys.add(key)
-                    2 -> ignoredSigs.add(d.signature)
+                    1 -> Engine.ignored.add(key)
+                    2 -> Engine.ignored.add("SIG:" + d.signature)
                 }
+                Engine.save(this)
                 render()
             }
             .show()
     }
 
     private fun renderTrack() {
-        val key = trackKey ?: return
-        val d = devs[key]
+        val key = Engine.trackKey ?: return
+        val d = Engine.devs[key]
         val now = System.currentTimeMillis()
-
-        // 30초 지난 표본 버리기
         while (trackTimes.isNotEmpty() && now - trackTimes[0] > 30000L) {
             trackTimes.removeAt(0)
             trackVals.removeAt(0)
         }
-
         if (d == null) {
             trTitle.text = trackName
             trSub.text = "신호가 사라졌습니다"
@@ -1073,9 +828,9 @@ class MainActivity : Activity() {
             trTitle.text = d.info.category
             trSub.text = describe(d) + " · " + hhmm.format(Date(d.firstSeen)) + " 첫 감지"
             trNum.text = rssi.toString()
-            trNum.setTextColor(if (rssi >= threshold) cRed else cInk)
+            trNum.setTextColor(if (rssi >= Engine.nearTh) cRed else cInk)
             trLabel.text = if (ageMs > 4000L) "신호 끊김"
-            else if (rssi >= -50) "매우 가까움"
+            else if (rssi >= -50) "아주 가까움"
             else if (rssi >= -62) "가까움"
             else if (rssi >= -75) "보통"
             else "멂"
@@ -1085,7 +840,7 @@ class MainActivity : Activity() {
         }
         trSpark.times = trackTimes.toLongArray()
         trSpark.values = trackVals.toIntArray()
-        trSpark.threshold = threshold
+        trSpark.threshold = Engine.nearTh
         trSpark.invalidate()
     }
 
@@ -1093,31 +848,30 @@ class MainActivity : Activity() {
         return when (type) {
             "경보" -> 0xFFFFD3C7.toInt()
             "추적" -> 0xFFCDE7FF.toInt()
-            "기준", "시작" -> 0xFFCFF3DA.toInt()
+            "시작" -> 0xFFCFF3DA.toInt()
+            "제외" -> 0xFFFFE9B0.toInt()
             else -> 0xFFE5E7EB.toInt()
         }
     }
 
     private fun renderLog() {
+        val ev = Engine.events
         var alerts = 0
         var tracks = 0
-        for (e in events) {
+        for (e in ev) {
             if (e.type == "경보") alerts++
             if (e.type == "추적") tracks++
         }
         val day = SimpleDateFormat("M월 d일", Locale.KOREA).format(Date())
         logSummary.text = "$day · 경보 ${alerts}건 · 추적 ${tracks}건"
-
         logList.removeAllViews()
-        if (events.isEmpty()) {
-            val e = tv("아직 기록이 없습니다", 14f, cSub, false)
-            e.setPadding(0, dp(18), 0, dp(18))
-            logList.addView(e)
+        if (ev.isEmpty()) {
+            logList.addView(emptyRow("아직 기록이 없습니다"))
             return
         }
-        val first = if (events.size > 200) events.size - 200 else 0
-        for (i in events.size - 1 downTo first) {
-            val e = events[i]
+        val first = if (ev.size > 200) ev.size - 200 else 0
+        for (i in ev.size - 1 downTo first) {
+            val e = ev[i]
             val r = row()
             r.setPadding(0, dp(11), 0, dp(11))
             val ic = tv(e.type, 12f, cInk, true)
@@ -1145,7 +899,8 @@ class MainActivity : Activity() {
     private fun csv(s: String): String = "\"" + s.replace("\"", "\"\"") + "\""
 
     private fun saveCsv() {
-        if (events.isEmpty()) {
+        val ev = Engine.events
+        if (ev.isEmpty()) {
             toast("저장할 기록이 없습니다")
             return
         }
@@ -1161,7 +916,7 @@ class MainActivity : Activity() {
             }
             val sb = StringBuilder()
             sb.append("﻿시각,구분,내용,상세\n")
-            for (e in events) {
+            for (e in ev) {
                 sb.append(hhmmss.format(Date(e.time))).append(',')
                     .append(csv(e.type)).append(',')
                     .append(csv(e.title)).append(',')
