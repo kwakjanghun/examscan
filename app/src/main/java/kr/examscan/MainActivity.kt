@@ -377,7 +377,10 @@ class MainActivity : Activity() {
         else if (d.name.isNotEmpty() && d.info.detail.isNotEmpty()) d.name + " · " + d.info.detail
         else if (d.name.isNotEmpty()) d.name
         else d.info.detail
-        return if (extra.isEmpty()) k else "$k · $extra"
+        // 이름 없는 블루투스 기기는 주소 끝자리로 구분한다
+        val tag = if (d.kind == "BLE" && d.name.isEmpty()) d.key.takeLast(5) else ""
+        val ex = if (tag.isEmpty()) extra else if (extra.isEmpty()) tag else "$extra · $tag"
+        return if (ex.isEmpty()) k else "$k · $ex"
     }
 
     /** 1초마다: 사라진 기기 정리, 경보 판단, 화면 갱신 */
@@ -950,7 +953,10 @@ class MainActivity : Activity() {
 
         val mid = col()
         mid.setPadding(dp(12), 0, dp(8), 0)
-        mid.addView(tv(d.info.category, 16f, cInk, true))
+        val cat = tv(d.info.category, 16f, cInk, true)
+        cat.maxLines = 1
+        cat.ellipsize = android.text.TextUtils.TruncateAt.END
+        mid.addView(cat)
         val l2 = tv(describe(d), 13f, cSub, false)
         l2.maxLines = 1
         l2.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -963,9 +969,15 @@ class MainActivity : Activity() {
 
         val right = col()
         right.gravity = Gravity.END
-        right.addView(tv(d.rssi.toString(), 22f, if (strong) cRed else cInk, true))
-        right.addView(tv("추적 ›", 12f, cGreen, true), lp(wc, wc, 0f, 3))
-        r.addView(right)
+        val num = tv(d.rssi.toString(), 22f, if (strong) cRed else cInk, true)
+        num.maxLines = 1
+        num.gravity = Gravity.END
+        right.addView(num, LinearLayout.LayoutParams(mp, wc))
+        val go = tv("추적 ›", 12f, cGreen, true)
+        go.maxLines = 1
+        go.gravity = Gravity.END
+        right.addView(go, lp(mp, wc, 0f, 3))
+        r.addView(right, LinearLayout.LayoutParams(dp(64), wc))
 
         val key = d.key
         r.setOnClickListener { startTrack(key) }
