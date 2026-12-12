@@ -40,15 +40,31 @@ class ScanService : Service() {
     private var bleFiltered = false
     private var rxOn = false
     private var wake: PowerManager.WakeLock? = null
+    private var running = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** 최근 앱 목록에서 밀어 닫으면 스캔도 끈다 */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "STOP") {
+            if (!running) {
+                // 꺼져 있던 서비스가 중지 요청으로 켜진 경우: 규칙상 잠깐 알림을 띄운 뒤 바로 끈다
+                try {
+                    startForeground(1, buildNotice(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                } catch (e: Exception) {
+                }
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
         startForeground(1, buildNotice(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        running = true
         if (!Engine.monitoring) {
             Engine.monitoring = true
             Engine.startTime = System.currentTimeMillis()
@@ -72,6 +88,7 @@ class ScanService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
         handler.removeCallbacksAndMessages(null)
         stopBle()
         try {
@@ -109,11 +126,17 @@ class ScanService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, ScanService::class.java).setAction("STOP"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val act = Notification.Action.Builder(null, "중지", stop).build()
         return Notification.Builder(this, "scan")
             .setContentTitle("시험 감독 스캐너")
             .setContentText("주변 무선 기기를 살피는 중")
             .setSmallIcon(android.R.drawable.ic_menu_search)
             .setContentIntent(open)
+            .addAction(act)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
@@ -263,6 +286,10 @@ class ScanService : Service() {
     private val tick = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
+            if (Engine.monitoring && now - Engine.startTime > 3 * 60 * 60 * 1000L) {
+                stopSelf()
+                return
+            }
             if (now - lastWifiAsk > 15000L) {
                 lastWifiAsk = now
                 try {

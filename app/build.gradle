@@ -11,8 +11,8 @@ android {
         applicationId 'kr.examscan'
         minSdk 29
         targetSdk 34
-        versionCode 5
-        versionName '0.5'
+        versionCode 6
+        versionName '0.6'
     }
     // 매번 같은 서명을 써야 새 버전을 덮어 설치할 수 있다 (디버그용 키)
     signingConfigs {

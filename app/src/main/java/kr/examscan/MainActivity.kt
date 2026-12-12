@@ -131,10 +131,33 @@ class MainActivity : Activity() {
             stopTrack()
         } else if (page != "main") {
             showPage("main")
+        } else if (Engine.monitoring) {
+            AlertDialog.Builder(this)
+                .setMessage("감시를 끄고 앱을 닫을까요?")
+                .setPositiveButton("끄고 닫기") { _, _ ->
+                    stopScan()
+                    finish()
+                }
+                .setNegativeButton("계속 감시", null)
+                .show()
         } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+            finish()
         }
+    }
+
+    /** 앱이 완전히 닫히면 스캔도 끈다 */
+    override fun onDestroy() {
+        if (isFinishing) stopScan()
+        super.onDestroy()
+    }
+
+    private fun stopScan() {
+        try {
+            stopService(Intent(this, ScanService::class.java))
+        } catch (e: Exception) {
+        }
+        Engine.monitoring = false
+        Engine.trackKey = null
     }
 
     // =====================================================================
@@ -177,8 +200,7 @@ class MainActivity : Activity() {
 
     private fun toggleStart() {
         if (Engine.monitoring) {
-            startService(Intent(this, ScanService::class.java).setAction("STOP"))
-            Engine.monitoring = false
+            stopScan()
         } else {
             val p = problem()
             if (p != null) {
@@ -625,6 +647,7 @@ class MainActivity : Activity() {
                 "4. 화면에서 기기를 누르면 추적 모드로 위치를 좁힐 수 있습니다.\n\n" +
                 "알아 둘 점\n" +
                 "· 소리는 나지 않습니다. 진동과 화면만 씁니다.\n" +
+                "· 중지 버튼, 뒤로 가기로 닫기, 최근 앱에서 밀어 닫기, 상단 알림의 '중지' 중 하나로 스캔이 완전히 꺼집니다. 3시간이 지나면 자동으로 꺼집니다.\n" +
                 "· 와이파이·블루투스 신호를 내는 기기만 찾습니다. LTE·5G 통신 자체나 무선을 모두 끈 기기는 볼 수 없습니다.\n" +
                 "· 한 자리에 오래 서 있으면 근처 학생 기기를 감독관 기기로 오인할 수 있습니다. 순회하며 쓰세요.\n" +
                 "· 경보는 확인할 자리를 알려 줄 뿐, 부정행위 판정이 아닙니다.\n" +
