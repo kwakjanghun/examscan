@@ -11,7 +11,6 @@ import android.os.Vibrator
 object Engine {
     const val WARMUP_MS = 60000L      // 시작 후 학습 시간: 이 동안은 울리지 않는다
     const val FOLLOW_WIN_MS = 90000L  // 이 시간 동안 계속 세게 잡히면 '감독관 소지 기기'
-    const val COOLDOWN_MS = 120000L   // 같은 기기는 2분에 한 번만 울린다
 
     val devs = HashMap<String, Dev>()
     val events = ArrayList<Ev>()
@@ -22,6 +21,10 @@ object Engine {
     var nearTh = -62
     var veryTh = -50
     var vibrateOn = true
+    var vibStrength = 2        // 1 약하게, 2 보통, 3 강하게
+    var vibNear = true         // false면 '아주 가까움'일 때만 울림
+    var vibTrack = true        // 추적 중 톡톡 진동
+    var cooldownMin = 2        // 같은 기기는 이 시간(분)에 한 번만 울림
     var trackKey: String? = null
     var bleOk = false
     var wifiOk = false
@@ -30,6 +33,10 @@ object Engine {
         val p = c.getSharedPreferences("examscan", Context.MODE_PRIVATE)
         nearTh = p.getInt("nearTh", -62)
         vibrateOn = p.getBoolean("vibrate", true)
+        vibStrength = p.getInt("vibStrength", 2)
+        vibNear = p.getBoolean("vibNear", true)
+        vibTrack = p.getBoolean("vibTrack", true)
+        cooldownMin = p.getInt("cooldownMin", 2)
         ignored.clear()
         ignored.addAll(p.getStringSet("ignored", HashSet()) ?: HashSet())
     }
@@ -38,6 +45,10 @@ object Engine {
         c.getSharedPreferences("examscan", Context.MODE_PRIVATE).edit()
             .putInt("nearTh", nearTh)
             .putBoolean("vibrate", vibrateOn)
+            .putInt("vibStrength", vibStrength)
+            .putBoolean("vibNear", vibNear)
+            .putBoolean("vibTrack", vibTrack)
+            .putInt("cooldownMin", cooldownMin)
             .putStringSet("ignored", HashSet(ignored))
             .apply()
     }
@@ -125,20 +136,21 @@ object Engine {
         }
         if (!monitoring || learning(now) || trackKey != null) return 0
 
+        val cool = cooldownMin * 60000L
         var fire = 0
         for (d in devs.values) {
             if (!isSuspect(d, now)) continue
             val lv = level(d)
             if (lv == 0) {
-                if (now - d.alertedAt > COOLDOWN_MS) d.alertLevel = 0
+                if (now - d.alertedAt > cool) d.alertLevel = 0
                 continue
             }
-            if (lv > d.alertLevel || now - d.alertedAt > COOLDOWN_MS) {
+            if (lv > d.alertLevel || now - d.alertedAt > cool) {
                 d.alertLevel = lv
                 d.alertedAt = now
                 val word = if (lv == 2) "아주 가까움" else "근처"
                 addEvent("경보", d.info.category, word + " · " + d.rssi + " dBm · " + d.kindLabel())
-                if (lv > fire) fire = lv
+                if (lv > fire && (lv == 2 || vibNear)) fire = lv
             }
         }
         return fire
@@ -162,9 +174,28 @@ object Engine {
         try {
             @Suppress("DEPRECATION")
             val v = c.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-            v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            val amp = when (vibStrength) {
+                1 -> 70
+                3 -> 255
+                else -> 160
+            }
+            if (v.hasAmplitudeControl()) {
+                // 짝수 칸은 쉬는 시간, 홀수 칸은 진동
+                val a = IntArray(pattern.size) { if (it % 2 == 1) amp else 0 }
+                v.vibrate(VibrationEffect.createWaveform(pattern, a, -1))
+            } else {
+                v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            }
         } catch (e: Exception) {
         }
+    }
+
+    /** 설정 화면의 '시험 진동' 버튼용 */
+    fun testBuzz(c: Context) {
+        val was = vibrateOn
+        vibrateOn = true
+        buzz(c, PAT_NEAR)
+        vibrateOn = was
     }
 
     val PAT_NEAR = longArrayOf(0L, 120L, 100L, 120L)

@@ -78,6 +78,7 @@ class MainActivity : Activity() {
     private lateinit var bandSub: TextView
     private lateinit var btnStart: TextView
     private lateinit var btnDim: TextView
+    private lateinit var btnVib: TextView
     private lateinit var devList: LinearLayout
     private lateinit var listHint: TextView
     private lateinit var footNote: TextView
@@ -274,7 +275,7 @@ class MainActivity : Activity() {
                 }
                 lastSampleCount = n
                 if (now - d.lastSeen < 4000L) {
-                    Engine.buzz(this@MainActivity, longArrayOf(0L, 35L))
+                    if (Engine.vibTrack) Engine.buzz(this@MainActivity, longArrayOf(0L, 35L))
                     delay = ((-d.rssi - 35) * 25L).coerceIn(120L, 1500L)
                 }
             }
@@ -379,7 +380,7 @@ class MainActivity : Activity() {
         val a = window.attributes
         a.screenBrightness = if (on) 0.02f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = a
-        btnDim.text = if (on) "화면 밝게" else "시험 모드(화면 어둡게)"
+        btnDim.text = if (on) "화면 밝게" else "화면 어둡게"
     }
 
     // =====================================================================
@@ -480,9 +481,20 @@ class MainActivity : Activity() {
         footNote.setLineSpacing(dp(3).toFloat(), 1f)
         p.addView(footNote, lp(mp, wc, 0f, 10))
 
+        val quick = row()
+        btnVib = button("", cWhite, cInk)
+        btnVib.setOnClickListener {
+            Engine.vibrateOn = !Engine.vibrateOn
+            Engine.save(this)
+            render()
+        }
         btnDim = button("시험 모드(화면 어둡게)", cWhite, cInk)
         btnDim.setOnClickListener { setDim(!examDim) }
-        p.addView(btnDim, lp(mp, wc, 0f, 12))
+        quick.addView(btnVib, LinearLayout.LayoutParams(0, wc, 1f))
+        val qp = LinearLayout.LayoutParams(0, wc, 1f)
+        qp.leftMargin = dp(10)
+        quick.addView(btnDim, qp)
+        p.addView(quick, lp(mp, wc, 0f, 12))
 
         return pageWrap(p)
     }
@@ -617,18 +629,7 @@ class MainActivity : Activity() {
         c1.addView(sb, lp(mp, dp(44), 0f, 8))
         p.addView(c1, lp(mp, wc, 0f, 14))
 
-        val c2 = card()
-        val cb = CheckBox(this)
-        cb.text = "경보와 추적에 진동 사용"
-        cb.setTextColor(cInk)
-        cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        cb.isChecked = Engine.vibrateOn
-        cb.setOnCheckedChangeListener { _, on ->
-            Engine.vibrateOn = on
-            Engine.save(this)
-        }
-        c2.addView(cb)
-        p.addView(c2, lp(mp, wc, 0f, 12))
+        p.addView(buildVibCard(), lp(mp, wc, 0f, 12))
 
         val bClear = button("무시한 기기 목록 지우기", cWhite, cInk)
         bClear.setOnClickListener {
@@ -643,7 +644,7 @@ class MainActivity : Activity() {
         val info = tv(
             "1. 시작을 누르고 폰을 주머니에 넣은 채 통로를 천천히 돕니다.\n" +
                 "2. 처음 1분은 학습 시간입니다. 이 동안 감독관이 들고 있는 워치·이어폰 같은 기기를 스스로 찾아 제외합니다.\n" +
-                "3. 진동이 짧게 두 번 오면 근처, 길게 세 번 오면 아주 가까이에 의심 기기가 있다는 뜻입니다.\n" +
+                "3. 진동이 짧게 두 번 오면 근처, 길게 세 번 오면 아주 가까이에 의심 기기가 있다는 뜻입니다. 진동 세기와 울리는 조건은 위에서 바꿀 수 있습니다.\n" +
                 "4. 화면에서 기기를 누르면 추적 모드로 위치를 좁힐 수 있습니다.\n\n" +
                 "알아 둘 점\n" +
                 "· 소리는 나지 않습니다. 진동과 화면만 씁니다.\n" +
@@ -660,6 +661,81 @@ class MainActivity : Activity() {
 
         setLabel.text = "근처 기준  " + Engine.nearTh + " dBm"
         return pageWrap(p)
+    }
+
+    private fun check(text: String, on: Boolean, f: (Boolean) -> Unit): CheckBox {
+        val cb = CheckBox(this)
+        cb.text = text
+        cb.setTextColor(cInk)
+        cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        cb.isChecked = on
+        cb.minHeight = dp(44)
+        cb.setOnCheckedChangeListener { _, v ->
+            f(v)
+            Engine.save(this)
+        }
+        return cb
+    }
+
+    /** 고르기 줄: 버튼 여러 개 중 하나 선택 */
+    private fun choice(labels: Array<String>, current: Int, f: (Int) -> Unit): LinearLayout {
+        val r = row()
+        val btns = ArrayList<TextView>()
+        fun paint(sel: Int) {
+            for (i in btns.indices) {
+                btns[i].background = round(if (i == sel) cInk else 0xFFF1F2F4.toInt(), 12)
+                btns[i].setTextColor(if (i == sel) cWhite else cInk)
+            }
+        }
+        for (i in labels.indices) {
+            val b = tv(labels[i], 14f, cInk, true)
+            b.gravity = Gravity.CENTER
+            b.minHeight = dp(44)
+            b.isClickable = true
+            b.setOnClickListener {
+                paint(i)
+                f(i)
+                Engine.save(this)
+            }
+            btns.add(b)
+            val bp = LinearLayout.LayoutParams(0, wc, 1f)
+            if (i > 0) bp.leftMargin = dp(8)
+            r.addView(b, bp)
+        }
+        paint(current)
+        return r
+    }
+
+    private fun buildVibCard(): View {
+        val c = card()
+        c.addView(tv("진동", 16f, cInk, true))
+        c.addView(check("진동 사용", Engine.vibrateOn) { Engine.vibrateOn = it }, lp(mp, wc, 0f, 6))
+
+        c.addView(tv("세기", 13f, cSub, true), lp(mp, wc, 0f, 10))
+        c.addView(choice(arrayOf("약하게", "보통", "강하게"), Engine.vibStrength - 1) {
+            Engine.vibStrength = it + 1
+            Engine.testBuzz(this)
+        }, lp(mp, wc, 0f, 6))
+
+        c.addView(tv("언제 울릴까", 13f, cSub, true), lp(mp, wc, 0f, 14))
+        c.addView(choice(arrayOf("근처부터", "아주 가까울 때만"), if (Engine.vibNear) 0 else 1) {
+            Engine.vibNear = it == 0
+        }, lp(mp, wc, 0f, 6))
+
+        c.addView(tv("같은 기기 다시 울림 간격", 13f, cSub, true), lp(mp, wc, 0f, 14))
+        val mins = intArrayOf(1, 2, 5, 10)
+        var cur = mins.indexOf(Engine.cooldownMin)
+        if (cur < 0) cur = 1
+        c.addView(choice(arrayOf("1분", "2분", "5분", "10분"), cur) {
+            Engine.cooldownMin = mins[it]
+        }, lp(mp, wc, 0f, 6))
+
+        c.addView(check("추적 중 톡톡 진동", Engine.vibTrack) { Engine.vibTrack = it }, lp(mp, wc, 0f, 10))
+
+        val test = button("진동 시험", 0xFFF1F2F4.toInt(), cInk)
+        test.setOnClickListener { Engine.testBuzz(this) }
+        c.addView(test, lp(mp, wc, 0f, 8))
+        return c
     }
 
     // =====================================================================
@@ -734,6 +810,8 @@ class MainActivity : Activity() {
             bandSub.text = "가까운 의심 기기가 없습니다."
         }
 
+        btnVib.text = if (Engine.vibrateOn) "진동 켜짐" else "진동 꺼짐"
+        btnVib.setTextColor(if (Engine.vibrateOn) cInk else cRed)
         btnStart.text = if (Engine.monitoring) "중지" else "시작"
         btnStart.background = round(if (Engine.monitoring) cWhite else cInk, 16)
         btnStart.setTextColor(if (Engine.monitoring) cInk else cWhite)
