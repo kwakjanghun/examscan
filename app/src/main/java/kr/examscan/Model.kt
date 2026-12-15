@@ -121,13 +121,14 @@ object Classifier {
                     0x10 -> {
                         nearby = true
                         color = C_PHONE
-                        cat = "아이폰·아이패드·맥 추정"
+                        cat = "애플 폰·패드"
                         icon = "폰"
                         why = "애플 기기가 주변 기기에 자기 상태를 알리는 신호(Nearby Info)입니다. 주로 켜져 있는 아이폰·아이패드·맥이 보냅니다."
                         if (p < apple.size) {
                             val code = apple[p].toInt() and 0x0F
-                            detail = appleActivity(code) + "(실험, 코드 " +
-                                Integer.toHexString(code).uppercase() + ")"
+                            detail = "상태 " + appleActivity(code)
+                            why = why + " 신호에 담긴 상태 값은 '" + appleActivity(code) + "'(코드 " +
+                                Integer.toHexString(code).uppercase() + ")입니다. 상태 해석은 실험 단계라 틀릴 수 있습니다."
                         }
                     }
                 }

@@ -914,7 +914,8 @@ class MainActivity : Activity() {
         val max = if (list.size > 40) 40 else list.size
         val sb = StringBuilder()
         for (i in 0 until max) sb.append(list[i].key).append('|')
-        val keys = sb.toString()
+        // 빈 목록 문구가 바뀌어도 다시 그리도록 문구도 키에 넣는다
+        val keys = (empty ?: "") + "#" + sb.toString()
         if (keys != prev) {
             box.removeAllViews()
             if (max == 0 && empty != null) box.addView(emptyRow(empty))
