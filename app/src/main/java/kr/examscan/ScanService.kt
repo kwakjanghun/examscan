@@ -68,7 +68,11 @@ class ScanService : Service() {
         if (!Engine.monitoring) {
             Engine.monitoring = true
             Engine.startTime = System.currentTimeMillis()
-            for (d in Engine.devs.values) d.follower = false
+            for (d in Engine.devs.values) {
+                d.follower = false
+                d.muted = false
+                d.early = true
+            }
             Engine.addEvent("시작", "감시 시작", "근처 기준 " + Engine.nearTh + " dBm")
         }
         try {

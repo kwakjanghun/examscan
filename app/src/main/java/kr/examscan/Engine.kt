@@ -55,23 +55,85 @@ object Engine {
 
     fun learning(now: Long): Boolean = monitoring && now - startTime < WARMUP_MS
 
-    fun isRisk(d: Dev): Boolean = d.info.color != 0xFFB0B5BD.toInt()
+    fun isRisk(d: Dev): Boolean = d.info.color != Classifier.C_ETC
 
     fun isIgnored(d: Dev): Boolean = ignored.contains(d.key) || ignored.contains("SIG:" + d.signature)
 
     /** 경보 대상: 의심 종류, 무시 안 함, 감독관 소지 기기 아님, 최근에 잡힘 */
     fun isSuspect(d: Dev, now: Long): Boolean {
-        return isRisk(d) && !isIgnored(d) && !d.follower && now - d.lastSeen < 10000L
+        return isRisk(d) && !isIgnored(d) && !d.muted && !d.follower && now - d.lastSeen < 10000L
+    }
+
+    /** 목록에 보일 기기: 의심 종류이고, 한 번이라도 가까이 잡혔고, 30초 안에 잡힌 것 */
+    fun isListed(d: Dev, now: Long): Boolean {
+        return isRisk(d) && !isIgnored(d) && !d.muted && !d.follower &&
+            now - d.lastSeen < 30000L && d.peak >= nearTh - 15
+    }
+
+    /** 지금 보이는 기기를 이번 감시 동안 모두 무시 */
+    fun muteAll(onlyEarly: Boolean): Int {
+        var n = 0
+        for (d in devs.values) {
+            if (onlyEarly && !d.early) continue
+            if (!d.muted) {
+                d.muted = true
+                n++
+            }
+        }
+        addEvent("무시", if (onlyEarly) "처음부터 있던 기기 무시" else "지금 보이는 기기 모두 무시", "${n}대")
+        return n
+    }
+
+    fun unmuteAll() {
+        for (d in devs.values) d.muted = false
     }
 
     fun level(d: Dev): Int {
         return if (d.rssi >= veryTh) 2 else if (d.rssi >= nearTh) 1 else 0
     }
 
+    /**
+     * 폰·이어폰은 블루투스 주소를 주기적으로 바꾼다.
+     * 같은 종류의 기기가 방금 끊겼고 비슷한 세기로 새 주소가 나타나면 같은 기기로 보고 이어 붙인다.
+     */
+    private fun findRotated(kind: String, info: Info, rssi: Int, now: Long): Dev? {
+        if (kind != "BLE") return null
+        var best: Dev? = null
+        var bestDiff = 99
+        for (c in devs.values) {
+            if (c.kind != "BLE" || c.info.category != info.category) continue
+            val gap = now - c.lastSeen
+            if (gap < 1500L || gap > 15000L) continue
+            val diff = Math.abs(c.rssi - rssi)
+            if (diff <= 12 && diff < bestDiff) {
+                best = c
+                bestDiff = diff
+            }
+        }
+        return best
+    }
+
     fun upsert(key: String, kind: String, name: String, info: Info, rssi: Int, now: Long, smooth: Boolean) {
         var d = devs[key]
         if (d == null) {
-            d = Dev(key, kind, name, info, rssi, now, now)
+            val old = findRotated(kind, info, rssi, now)
+            d = Dev(key, kind, name, info, rssi, old?.firstSeen ?: now, now)
+            if (old != null) {
+                d.early = old.early
+                d.muted = old.muted
+                d.follower = old.follower
+                d.alertedAt = old.alertedAt
+                d.alertLevel = old.alertLevel
+                d.peak = old.peak
+                d.merged = old.merged + 1
+                d.sTimes.addAll(old.sTimes)
+                d.sVals.addAll(old.sVals)
+                if (name.isEmpty()) d.name = old.name
+                if (trackKey == old.key) trackKey = key
+                devs.remove(old.key)
+            } else {
+                d.early = !monitoring || learning(now)
+            }
             devs[key] = d
         } else {
             d.rssi = if (smooth) (d.rssi * 2 + rssi) / 3 else rssi
@@ -81,6 +143,7 @@ object Engine {
         }
         d.sTimes.add(now)
         d.sVals.add(rssi)
+        if (rssi > d.peak) d.peak = rssi
     }
 
     fun addEvent(type: String, title: String, sub: String) {

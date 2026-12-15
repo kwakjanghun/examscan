@@ -79,9 +79,25 @@ class MainActivity : Activity() {
     private lateinit var btnStart: TextView
     private lateinit var btnDim: TextView
     private lateinit var btnVib: TextView
-    private lateinit var devList: LinearLayout
+    private lateinit var newList: LinearLayout
+    private lateinit var newTitle: TextView
     private lateinit var listHint: TextView
+    private lateinit var earlyHead: TextView
+    private lateinit var earlyList: LinearLayout
+    private lateinit var mutedCard: LinearLayout
+    private lateinit var mutedHead: TextView
+    private lateinit var mutedList: LinearLayout
     private lateinit var footNote: TextView
+    private lateinit var trWhy: TextView
+
+    /** 목록 한 줄의 바뀌는 부분: 순서가 같으면 줄을 다시 만들지 않고 글자만 바꾼다 */
+    private class RowV(val cat: TextView, val l2: TextView, val l3: TextView, val word: TextView, val num: TextView)
+    private val rowCache = HashMap<String, RowV>()
+    private var newKeys = "-"
+    private var earlyKeys = "-"
+    private var mutedKeys = "-"
+    private var showEarly = false
+    private var showMuted = false
 
     private lateinit var trTitle: TextView
     private lateinit var trSub: TextView
@@ -223,7 +239,7 @@ class MainActivity : Activity() {
         override fun run() {
             if (!running) return
             render()
-            handler.postDelayed(this, 700L)
+            handler.postDelayed(this, 1000L)
         }
     }
 
@@ -464,17 +480,53 @@ class MainActivity : Activity() {
         btnStart.setOnClickListener { toggleStart() }
         p.addView(btnStart, lp(mp, wc, 0f, 12))
 
+        // 1) 새로 나타난 기기: 나타난 순서대로, 최신이 위
         val list = card()
         list.setPadding(dp(20), dp(16), dp(20), dp(6))
         val lh = row()
-        lh.addView(tv("근처 의심 기기", 18f, cInk, true), LinearLayout.LayoutParams(0, wc, 1f))
-        listHint = tv("", 12f, cSub, false)
+        newTitle = tv("새로 나타난 기기", 18f, cInk, true)
+        lh.addView(newTitle, LinearLayout.LayoutParams(0, wc, 1f))
+        listHint = tv("최신이 위", 12f, cSub, false)
         lh.addView(listHint)
         list.addView(lh)
         list.addView(divider(), lp(mp, dp(1), 0f, 10))
-        devList = col()
-        list.addView(devList)
+        newList = col()
+        list.addView(newList)
         p.addView(list, lp(mp, wc, 0f, 12))
+
+        // 2) 처음부터 있던 기기: 접어 둠
+        val ec = card()
+        ec.setPadding(dp(20), dp(4), dp(20), dp(4))
+        earlyHead = tv("", 15f, cInk, true)
+        earlyHead.gravity = Gravity.CENTER_VERTICAL
+        earlyHead.minHeight = dp(48)
+        earlyHead.isClickable = true
+        earlyHead.setOnClickListener {
+            showEarly = !showEarly
+            earlyKeys = "-"
+            render()
+        }
+        ec.addView(earlyHead)
+        earlyList = col()
+        ec.addView(earlyList)
+        p.addView(ec, lp(mp, wc, 0f, 12))
+
+        // 3) 무시한 기기: 접어 둠, 하나씩 되살릴 수 있음
+        mutedCard = card()
+        mutedCard.setPadding(dp(20), dp(4), dp(20), dp(4))
+        mutedHead = tv("", 15f, cSub, true)
+        mutedHead.gravity = Gravity.CENTER_VERTICAL
+        mutedHead.minHeight = dp(48)
+        mutedHead.isClickable = true
+        mutedHead.setOnClickListener {
+            showMuted = !showMuted
+            mutedKeys = "-"
+            render()
+        }
+        mutedCard.addView(mutedHead)
+        mutedList = col()
+        mutedCard.addView(mutedList)
+        p.addView(mutedCard, lp(mp, wc, 0f, 12))
 
         footNote = tv("", 12f, cSub, false)
         footNote.setPadding(dp(8), 0, dp(8), 0)
@@ -515,6 +567,13 @@ class MainActivity : Activity() {
         trSub = tv("", 13f, cSub, false)
         trSub.setPadding(dp(8), 0, dp(8), 0)
         p.addView(trSub, lp(mp, wc, 0f, 4))
+
+        val cw = card()
+        cw.addView(tv("이 기기는", 15f, cInk, true))
+        trWhy = tv("", 13f, cSub, false)
+        trWhy.setLineSpacing(dp(4).toFloat(), 1f)
+        cw.addView(trWhy, lp(mp, wc, 0f, 6))
+        p.addView(cw, lp(mp, wc, 0f, 12))
 
         val c1 = card()
         val nr = row()
@@ -557,10 +616,7 @@ class MainActivity : Activity() {
         val bIgnore = button("이 기기 무시", cWhite, cInk)
         bIgnore.setOnClickListener {
             val k = Engine.trackKey
-            if (k != null) {
-                Engine.ignored.add(k)
-                Engine.save(this)
-            }
+            if (k != null) mute(k, true)
             stopTrack()
         }
         val bEnd = button("추적 종료", cInk, cWhite)
@@ -645,7 +701,8 @@ class MainActivity : Activity() {
             "1. 시작을 누르고 폰을 주머니에 넣은 채 통로를 천천히 돕니다.\n" +
                 "2. 처음 1분은 학습 시간입니다. 이 동안 감독관이 들고 있는 워치·이어폰 같은 기기를 스스로 찾아 제외합니다.\n" +
                 "3. 진동이 짧게 두 번 오면 근처, 길게 세 번 오면 아주 가까이에 의심 기기가 있다는 뜻입니다. 진동 세기와 울리는 조건은 위에서 바꿀 수 있습니다.\n" +
-                "4. 화면에서 기기를 누르면 추적 모드로 위치를 좁힐 수 있습니다.\n\n" +
+                "4. 시작 후 1분 동안 잡힌 기기는 '처음부터 있던 기기'로 접어 두고, 그 뒤에 나타난 기기만 '새로 나타난 기기'에 최신순으로 쌓입니다.\n" +
+                "5. 기기를 누르면 무엇인지(판단 근거)와 위치 추적 화면이 나옵니다. '무시'를 누르면 이번 감시 동안 목록과 진동에서 빠지고, '무시한 기기'에서 되살릴 수 있습니다.\n\n" +
                 "알아 둘 점\n" +
                 "· 소리는 나지 않습니다. 진동과 화면만 씁니다.\n" +
                 "· 중지 버튼, 뒤로 가기로 닫기, 최근 앱에서 밀어 닫기, 상단 알림의 '중지' 중 하나로 스캔이 완전히 꺼집니다. 3시간이 지나면 자동으로 꺼집니다.\n" +
@@ -768,17 +825,27 @@ class MainActivity : Activity() {
             chip.setTextColor(cGreen)
         }
 
-        // 의심 기기 모으기
-        val sus = ArrayList<Dev>()
+        // 기기 나누기
+        val fresh = ArrayList<Dev>()
+        val early = ArrayList<Dev>()
+        val muted = ArrayList<Dev>()
         var mine = 0
         var nBle = 0
         var nWifi = 0
         for (d in Engine.devs.values) {
             if (d.kind == "WIFI") nWifi++ else nBle++
             if (d.follower) mine++
-            if (Engine.isSuspect(d, now) && d.rssi >= Engine.nearTh - 15) sus.add(d)
+            if (d.muted && Engine.isRisk(d) && now - d.lastSeen < 30000L) {
+                muted.add(d)
+                continue
+            }
+            if (!Engine.isListed(d, now)) continue
+            if (d.early) early.add(d) else fresh.add(d)
         }
-        sus.sortWith(Comparator { a, b -> b.rssi - a.rssi })
+        // 순서 고정: 새 기기는 최신이 위, 나머지는 처음 잡힌 순서
+        fresh.sortWith(Comparator { a, b -> if (a.firstSeen != b.firstSeen) java.lang.Long.compare(b.firstSeen, a.firstSeen) else a.key.compareTo(b.key) })
+        early.sortWith(Comparator { a, b -> if (a.firstSeen != b.firstSeen) java.lang.Long.compare(a.firstSeen, b.firstSeen) else a.key.compareTo(b.key) })
+        muted.sortWith(Comparator { a, b -> if (a.firstSeen != b.firstSeen) java.lang.Long.compare(a.firstSeen, b.firstSeen) else a.key.compareTo(b.key) })
 
         // 상태 띠
         val lv = Engine.bandLevel(now)
@@ -792,12 +859,12 @@ class MainActivity : Activity() {
             band.background = round(0xFFFFF4D6.toInt(), 24)
             bandTitle.setTextColor(0xFF8A5A00.toInt())
             bandTitle.text = "학습 중 ${left}초"
-            bandSub.text = "감독관이 지닌 기기를 찾고 있습니다. 평소처럼 걸어 다니세요."
+            bandSub.text = "지금 잡히는 기기는 '처음부터 있던 기기'로 모아 둡니다. 평소처럼 걸어 다니세요."
         } else if (lv == 2) {
             band.background = round(0xFFFFE3DC.toInt(), 24)
             bandTitle.setTextColor(cRed)
             bandTitle.text = "아주 가까움"
-            bandSub.text = "바로 근처에 의심 기기가 있습니다. 아래 목록에서 눌러 추적하세요."
+            bandSub.text = "바로 근처에 의심 기기가 있습니다. 목록에서 눌러 추적하세요."
         } else if (lv == 1) {
             band.background = round(0xFFFFF4D6.toInt(), 24)
             bandTitle.setTextColor(0xFF8A5A00.toInt())
@@ -816,24 +883,44 @@ class MainActivity : Activity() {
         btnStart.background = round(if (Engine.monitoring) cWhite else cInk, 16)
         btnStart.setTextColor(if (Engine.monitoring) cInk else cWhite)
 
-        listHint.text = Engine.nearTh.toString() + " dBm 이상 진동"
+        newTitle.text = "새로 나타난 기기 " + fresh.size
+        earlyHead.text = "처음부터 있던 기기 ${early.size}대   " + (if (showEarly) "접기 ▲" else "펼치기 ▼")
+        mutedHead.text = "무시한 기기 ${muted.size}대   " + (if (showMuted) "접기 ▲" else "펼치기 ▼")
+        mutedCard.visibility = if (muted.isEmpty()) View.GONE else View.VISIBLE
         footNote.text = "주변 블루투스 $nBle · 와이파이 $nWifi · 내 기기로 제외 $mine" +
-            (if (Engine.ignored.isNotEmpty()) " · 무시 " + Engine.ignored.size else "")
+            (if (Engine.ignored.isNotEmpty()) " · 항상 무시 " + Engine.ignored.size else "") +
+            "\n기기를 누르면 무엇인지와 위치 추적, '무시'를 누르면 이번 감시 동안 목록과 진동에서 빠집니다."
 
-        devList.removeAllViews()
         if (!Engine.monitoring) {
-            devList.addView(emptyRow("시작하면 여기에 표시됩니다"))
-            return
+            newKeys = fill(newList, ArrayList(), newKeys, "new", now, "시작하면 여기에 표시됩니다")
+        } else if (learning) {
+            newKeys = fill(newList, ArrayList(), newKeys, "new", now, "학습이 끝나면 새로 나타난 기기가 여기에 쌓입니다")
+        } else {
+            newKeys = fill(newList, fresh, newKeys, "new", now, "아직 새로 나타난 기기가 없습니다")
         }
-        if (sus.isEmpty()) {
-            devList.addView(emptyRow("근처 의심 기기가 없습니다"))
-            return
+        earlyKeys = fill(earlyList, if (showEarly) early else ArrayList(), earlyKeys, "early", now, null)
+        mutedKeys = fill(mutedList, if (showMuted) muted else ArrayList(), mutedKeys, "muted", now, null)
+    }
+
+    /** 순서가 바뀌었을 때만 줄을 새로 만들고, 아니면 글자만 고친다 */
+    private fun fill(box: LinearLayout, list: List<Dev>, prev: String, mode: String, now: Long, empty: String?): String {
+        val max = if (list.size > 40) 40 else list.size
+        val sb = StringBuilder()
+        for (i in 0 until max) sb.append(list[i].key).append('|')
+        val keys = sb.toString()
+        if (keys != prev) {
+            box.removeAllViews()
+            if (max == 0 && empty != null) box.addView(emptyRow(empty))
+            for (i in 0 until max) {
+                box.addView(devRow(list[i], mode))
+                if (i < max - 1) box.addView(divider())
+            }
         }
-        val max = if (sus.size > 30) 30 else sus.size
         for (i in 0 until max) {
-            devList.addView(devRow(sus[i], now))
-            if (i < max - 1) devList.addView(divider())
+            val rv = rowCache[list[i].key] ?: continue
+            updateRow(rv, list[i], now)
         }
+        return keys
     }
 
     private fun emptyRow(s: String): View {
@@ -842,8 +929,14 @@ class MainActivity : Activity() {
         return e
     }
 
-    private fun devRow(d: Dev, now: Long): View {
-        val lv = Engine.level(d)
+    private fun nearWord(rssi: Int): String {
+        return if (rssi >= -50) "아주 가까움"
+        else if (rssi >= Engine.nearTh) "가까움"
+        else if (rssi >= -75) "보통"
+        else "멂"
+    }
+
+    private fun devRow(d: Dev, mode: String): View {
         val r = row()
         r.setPadding(0, dp(12), 0, dp(12))
         r.isClickable = true
@@ -852,59 +945,91 @@ class MainActivity : Activity() {
         ic.gravity = Gravity.CENTER
         val g = GradientDrawable()
         g.shape = GradientDrawable.OVAL
-        g.setColor(d.info.color)
+        g.setColor(if (mode == "muted") 0xFFD1D5DB.toInt() else d.info.color)
         ic.background = g
-        r.addView(ic, LinearLayout.LayoutParams(dp(46), dp(46)))
+        r.addView(ic, LinearLayout.LayoutParams(dp(44), dp(44)))
 
         val mid = col()
         mid.setPadding(dp(12), 0, dp(8), 0)
-        val cat = tv(d.info.category, 16f, cInk, true)
+        val cat = tv("", 16f, if (mode == "muted") cSub else cInk, true)
         cat.maxLines = 1
         cat.ellipsize = TextUtils.TruncateAt.END
         mid.addView(cat)
-        val l2 = tv(describe(d), 13f, cSub, false)
+        val l2 = tv("", 13f, cSub, false)
         l2.maxLines = 1
         l2.ellipsize = TextUtils.TruncateAt.END
         mid.addView(l2, lp(wc, wc, 0f, 3))
-        val word = if (lv == 2) "아주 가까움 · " else if (lv == 1) "근처 · " else ""
-        val l3 = tv(word + hhmm.format(Date(d.firstSeen)) + " 첫 감지", 12f, if (lv > 0) cRed else cSub, false)
+        val l3 = tv("", 12f, cSub, false)
+        l3.maxLines = 1
         mid.addView(l3, lp(wc, wc, 0f, 3))
+        val word = tv("", 13f, cInk, true)
+        word.maxLines = 1
+        val num = tv("", 11f, cSub, false)
+        val wr = row()
+        wr.addView(word)
+        num.setPadding(dp(6), 0, 0, 0)
+        wr.addView(num)
+        mid.addView(wr, lp(wc, wc, 0f, 4))
         r.addView(mid, LinearLayout.LayoutParams(0, wc, 1f))
 
-        val right = col()
-        right.gravity = Gravity.END
-        val num = tv(d.rssi.toString(), 22f, if (lv > 0) cRed else cInk, true)
-        num.maxLines = 1
-        num.gravity = Gravity.END
-        right.addView(num, LinearLayout.LayoutParams(mp, wc))
-        val go = tv("추적 ›", 12f, cGreen, true)
-        go.maxLines = 1
-        go.gravity = Gravity.END
-        right.addView(go, lp(mp, wc, 0f, 3))
-        r.addView(right, LinearLayout.LayoutParams(dp(64), wc))
-
+        // 오른쪽 버튼: 무시 또는 되살리기
         val key = d.key
+        val act = tv(if (mode == "muted") "되살리기" else "무시", 13f, cInk, true)
+        act.gravity = Gravity.CENTER
+        act.minHeight = dp(44)
+        act.setPadding(dp(14), 0, dp(14), 0)
+        act.background = round(0xFFF1F2F4.toInt(), 12)
+        act.isClickable = true
+        act.setOnClickListener { mute(key, mode != "muted") }
+        r.addView(act)
+
         r.setOnClickListener { startTrack(key) }
         r.setOnLongClickListener {
             rowMenu(key)
             true
         }
+        rowCache[key] = RowV(cat, l2, l3, word, num)
         return r
+    }
+
+    private fun updateRow(rv: RowV, d: Dev, now: Long) {
+        rv.cat.text = d.info.category
+        rv.l2.text = describe(d)
+        val mins = (now - d.firstSeen) / 60000L
+        val isNew = !d.early && now - d.firstSeen < 60000L
+        rv.l3.text = (if (isNew) "NEW · " else "") + hhmm.format(Date(d.firstSeen)) + " 첫 감지" +
+            (if (mins > 0) " · ${mins}분째" else "")
+        rv.l3.setTextColor(if (isNew) cRed else cSub)
+        val gone = now - d.lastSeen > 10000L
+        val lv = Engine.level(d)
+        rv.word.text = if (gone) "신호 끊김" else nearWord(d.rssi)
+        rv.word.setTextColor(if (d.muted || gone) cSub else if (lv > 0) cRed else cInk)
+        rv.num.text = if (gone) "" else d.rssi.toString() + " dBm"
+    }
+
+    /** 이번 감시 동안 무시하거나 되살린다 (주소가 바뀌어 이어 붙인 기기에도 그대로 적용) */
+    private fun mute(key: String, on: Boolean) {
+        val d = Engine.devs[key] ?: return
+        d.muted = on
+        Engine.addEvent(if (on) "무시" else "되살림", d.info.category, describe(d))
+        render()
     }
 
     private fun rowMenu(key: String) {
         val d = Engine.devs[key] ?: return
-        val items = arrayOf("추적", "이 기기 무시", "같은 종류·이름 모두 무시")
+        val items = arrayOf("무엇인지 보기·추적", if (d.muted) "되살리기" else "이번 감시 동안 무시", "다음에도 항상 무시(같은 종류·이름)")
         AlertDialog.Builder(this)
             .setTitle(d.info.category)
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> startTrack(key)
-                    1 -> Engine.ignored.add(key)
-                    2 -> Engine.ignored.add("SIG:" + d.signature)
+                    1 -> mute(key, !d.muted)
+                    2 -> {
+                        Engine.ignored.add("SIG:" + d.signature)
+                        Engine.save(this)
+                        render()
+                    }
                 }
-                Engine.save(this)
-                render()
             }
             .show()
     }
@@ -920,6 +1045,7 @@ class MainActivity : Activity() {
         if (d == null) {
             trTitle.text = trackName
             trSub.text = "신호가 사라졌습니다"
+            trWhy.text = "신호가 30초 넘게 잡히지 않아 정보를 지웠습니다."
             trNum.text = "--"
             trLabel.text = "신호 없음"
             trAge.text = ""
@@ -928,6 +1054,23 @@ class MainActivity : Activity() {
             val ageMs = now - d.lastSeen
             trTitle.text = d.info.category
             trSub.text = describe(d) + " · " + hhmm.format(Date(d.firstSeen)) + " 첫 감지"
+            val mins = (now - d.firstSeen) / 60000L
+            val sb = StringBuilder()
+            sb.append(d.info.why).append("
+
+")
+            if (d.name.isNotEmpty()) sb.append("· 기기 이름: ").append(d.name).append('
+')
+            sb.append("· 신호: ").append(d.kindLabel()).append(" · 주소 끝 ").append(d.key.takeLast(5)).append('
+')
+            sb.append("· 처음 잡힘: ").append(hhmm.format(Date(d.firstSeen))).append(" (").append(mins).append("분 전)
+")
+            sb.append("· 구분: ").append(if (d.early) "처음부터 있던 기기" else "감시 중 새로 나타난 기기")
+            if (d.merged > 0) sb.append("
+· 주소가 바뀌어 같은 기기로 이어 붙임: ").append(d.merged).append("회")
+            if (d.muted) sb.append("
+· 이번 감시 동안 무시 중")
+            trWhy.text = sb.toString()
             trNum.text = rssi.toString()
             trNum.setTextColor(if (rssi >= Engine.nearTh) cRed else cInk)
             trLabel.text = if (ageMs > 4000L) "신호 끊김"
