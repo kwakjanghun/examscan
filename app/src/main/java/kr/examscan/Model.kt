@@ -99,6 +99,7 @@ object Classifier {
             var icon = "애플"
             var color = C_PHONE
             var why = "애플 제조사 코드가 담긴 신호입니다."
+            var nearby = false
             while (i + 1 < apple.size) {
                 val type = apple[i].toInt() and 0xFF
                 val len = apple[i + 1].toInt() and 0xFF
@@ -112,11 +113,14 @@ object Classifier {
                         cat = "에어팟 계열 이어폰"; icon = "이어"; color = C_EAR
                         why = "애플 이어폰(에어팟·비츠)이 보내는 신호입니다."
                     }
-                    0x12 -> {
-                        cat = "애플 '나의 찾기' 신호"; detail = "꺼졌거나 떨어진 애플 기기·태그"; icon = "찾기"
-                        why = "'나의 찾기'용 신호입니다. 아이폰과 떨어진 애플 기기, 에어태그, 전원이 꺼진 아이폰 등이 보냅니다."
+                    0x12 -> if (!nearby) {
+                        // 꺼졌거나 주인과 떨어진 기기의 신호: 컨닝에 쓸 수 없으므로 경보 대상에서 뺀다
+                        cat = "애플 '나의 찾기' 신호"; detail = "꺼졌거나 혼자 있는 애플 기기·태그"; icon = "찾기"; color = C_ETC
+                        why = "'나의 찾기'용 신호입니다. 전원이 꺼진 아이폰, 주인과 떨어진 아이패드·에어팟, 에어태그 등이 보냅니다. 사용 중인 기기가 아니어서 경보하지 않습니다."
                     }
                     0x10 -> {
+                        nearby = true
+                        color = C_PHONE
                         cat = "아이폰·아이패드·맥 추정"
                         icon = "폰"
                         why = "애플 기기가 주변 기기에 자기 상태를 알리는 신호(Nearby Info)입니다. 주로 켜져 있는 아이폰·아이패드·맥이 보냅니다."

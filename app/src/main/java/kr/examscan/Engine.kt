@@ -64,10 +64,16 @@ object Engine {
         return isRisk(d) && !isIgnored(d) && !d.muted && !d.follower && now - d.lastSeen < 10000L
     }
 
-    /** 목록에 보일 기기: 의심 종류이고, 한 번이라도 가까이 잡혔고, 30초 안에 잡힌 것 */
+    /** 목록에 보일 기기: 의심 종류이고, 한 번이라도 근처 기준만큼 가까이 왔고, 30초 안에 잡힌 것 */
     fun isListed(d: Dev, now: Long): Boolean {
         return isRisk(d) && !isIgnored(d) && !d.muted && !d.follower &&
-            now - d.lastSeen < 30000L && d.peak >= nearTh - 15
+            now - d.lastSeen < 30000L && d.peak >= nearTh
+    }
+
+    /** 의심 종류지만 아직 가까이 온 적 없는 기기(멀리 있음) */
+    fun isFar(d: Dev, now: Long): Boolean {
+        return isRisk(d) && !isIgnored(d) && !d.muted && !d.follower &&
+            now - d.lastSeen < 30000L && d.peak < nearTh
     }
 
     /** 지금 보이는 기기를 이번 감시 동안 모두 무시 */

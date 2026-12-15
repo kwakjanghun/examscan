@@ -705,6 +705,8 @@ class MainActivity : Activity() {
                 "5. 기기를 누르면 무엇인지(판단 근거)와 위치 추적 화면이 나옵니다. '무시'를 누르면 이번 감시 동안 목록과 진동에서 빠지고, '무시한 기기'에서 되살릴 수 있습니다.\n\n" +
                 "알아 둘 점\n" +
                 "· 소리는 나지 않습니다. 진동과 화면만 씁니다.\n" +
+                "· 근처 기준만큼 한 번이라도 가까이 온 기기만 목록에 올립니다. 멀리 있는 기기는 개수만 아래에 표시합니다.\n" +
+                "· 애플 '나의 찾기' 신호(전원이 꺼진 아이폰, 주인과 떨어진 아이패드·에어팟, 에어태그)는 사용 중인 기기가 아니므로 경보하지 않습니다.\n" +
                 "· 중지 버튼, 뒤로 가기로 닫기, 최근 앱에서 밀어 닫기, 상단 알림의 '중지' 중 하나로 스캔이 완전히 꺼집니다. 3시간이 지나면 자동으로 꺼집니다.\n" +
                 "· 와이파이·블루투스 신호를 내는 기기만 찾습니다. LTE·5G 통신 자체나 무선을 모두 끈 기기는 볼 수 없습니다.\n" +
                 "· 한 자리에 오래 서 있으면 근처 학생 기기를 감독관 기기로 오인할 수 있습니다. 순회하며 쓰세요.\n" +
@@ -832,9 +834,13 @@ class MainActivity : Activity() {
         var mine = 0
         var nBle = 0
         var nWifi = 0
+        var far = 0
+        var offApple = 0
         for (d in Engine.devs.values) {
             if (d.kind == "WIFI") nWifi++ else nBle++
             if (d.follower) mine++
+            if (d.info.icon == "찾기" && !Engine.isRisk(d) && now - d.lastSeen < 30000L) offApple++
+            if (Engine.isFar(d, now)) far++
             if (d.muted && Engine.isRisk(d) && now - d.lastSeen < 30000L) {
                 muted.add(d)
                 continue
@@ -888,6 +894,7 @@ class MainActivity : Activity() {
         mutedHead.text = "무시한 기기 ${muted.size}대   " + (if (showMuted) "접기 ▲" else "펼치기 ▼")
         mutedCard.visibility = if (muted.isEmpty()) View.GONE else View.VISIBLE
         footNote.text = "주변 블루투스 $nBle · 와이파이 $nWifi · 내 기기로 제외 $mine" +
+            "\n목록에서 뺀 것: 멀리 있는 의심 기기 $far · 꺼졌거나 혼자 있는 애플 기기 $offApple" +
             (if (Engine.ignored.isNotEmpty()) " · 항상 무시 " + Engine.ignored.size else "") +
             "\n기기를 누르면 무엇인지와 위치 추적, '무시'를 누르면 이번 감시 동안 목록과 진동에서 빠집니다."
 
