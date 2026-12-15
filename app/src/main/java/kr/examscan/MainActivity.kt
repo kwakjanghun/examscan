@@ -1056,20 +1056,13 @@ class MainActivity : Activity() {
             trSub.text = describe(d) + " · " + hhmm.format(Date(d.firstSeen)) + " 첫 감지"
             val mins = (now - d.firstSeen) / 60000L
             val sb = StringBuilder()
-            sb.append(d.info.why).append("
-
-")
-            if (d.name.isNotEmpty()) sb.append("· 기기 이름: ").append(d.name).append('
-')
-            sb.append("· 신호: ").append(d.kindLabel()).append(" · 주소 끝 ").append(d.key.takeLast(5)).append('
-')
-            sb.append("· 처음 잡힘: ").append(hhmm.format(Date(d.firstSeen))).append(" (").append(mins).append("분 전)
-")
+            sb.append(d.info.why).append("\n\n")
+            if (d.name.isNotEmpty()) sb.append("· 기기 이름: ").append(d.name).append("\n")
+            sb.append("· 신호: ").append(d.kindLabel()).append(" · 주소 끝 ").append(d.key.takeLast(5)).append("\n")
+            sb.append("· 처음 잡힘: ").append(hhmm.format(Date(d.firstSeen))).append(" (").append(mins).append("분 전)\n")
             sb.append("· 구분: ").append(if (d.early) "처음부터 있던 기기" else "감시 중 새로 나타난 기기")
-            if (d.merged > 0) sb.append("
-· 주소가 바뀌어 같은 기기로 이어 붙임: ").append(d.merged).append("회")
-            if (d.muted) sb.append("
-· 이번 감시 동안 무시 중")
+            if (d.merged > 0) sb.append("\n· 주소가 바뀌어 같은 기기로 이어 붙임: ").append(d.merged).append("회")
+            if (d.muted) sb.append("\n· 이번 감시 동안 무시 중")
             trWhy.text = sb.toString()
             trNum.text = rssi.toString()
             trNum.setTextColor(if (rssi >= Engine.nearTh) cRed else cInk)
